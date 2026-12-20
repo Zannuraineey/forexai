@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../models/daily_profile.dart';
 import '../models/market_item.dart';
 import '../models/session_state.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
-import 'instrument_screen.dart';
 import 'settings_screen.dart';
 
 class MarketsScreen extends StatefulWidget {
@@ -21,6 +21,7 @@ class MarketsScreen extends StatefulWidget {
 
 class _MarketsScreenState extends State<MarketsScreen> {
   List<MarketItem> _items = [];
+  Map<String, DailyProfile> _profilesBySymbol = {};
   CurrentSessionState? _sessionState;
   bool _isLoading = true;
   String? _errorMessage;
@@ -30,11 +31,8 @@ class _MarketsScreenState extends State<MarketsScreen> {
   void initState() {
     super.initState();
     _loadData();
-    // Auto-refresh market prices every 4 seconds
     _refreshTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-      if (mounted) {
-        _autoRefreshData();
-      }
+      if (mounted) _autoRefreshData();
     });
   }
 
@@ -47,9 +45,15 @@ class _MarketsScreenState extends State<MarketsScreen> {
   Future<void> _autoRefreshData() async {
     try {
       final items = await ApiService.getWatchlistSummary(forceRefresh: true);
+      Map<String, DailyProfile> profiles = Map.of(_profilesBySymbol);
+      try {
+        final list = await ApiService.getWatchlistDailyProfiles(forceRefresh: true);
+        profiles = {for (final p in list) p.symbol.toUpperCase(): p};
+      } catch (_) {}
       if (mounted) {
         setState(() {
           _items = items;
+          _profilesBySymbol = profiles;
           _errorMessage = null;
         });
       }
@@ -65,12 +69,16 @@ class _MarketsScreenState extends State<MarketsScreen> {
     try {
       final sessionFuture = ApiService.getCurrentSession(forceRefresh: true);
       final watchlistFuture = ApiService.getWatchlistSummary(forceRefresh: true);
+      final profilesFuture = ApiService.getWatchlistDailyProfiles(forceRefresh: true)
+          .catchError((_) => <DailyProfile>[]);
 
-      final results = await Future.wait([sessionFuture, watchlistFuture]);
+      final results = await Future.wait([sessionFuture, watchlistFuture, profilesFuture]);
       if (mounted) {
+        final profiles = results[2] as List<DailyProfile>;
         setState(() {
           _sessionState = results[0] as CurrentSessionState;
           _items = results[1] as List<MarketItem>;
+          _profilesBySymbol = {for (final p in profiles) p.symbol.toUpperCase(): p};
           _isLoading = false;
           _errorMessage = null;
         });
@@ -85,18 +93,137 @@ class _MarketsScreenState extends State<MarketsScreen> {
     }
   }
 
-  void _showCatalogModal() {
-    showModalBottomSheet(
+  Future<void> _showAddSymbolDialog() async {
+    final controller = TextEditingController();
+    final symbol = await showDialog<String>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: AppTheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) => _CatalogBottomSheet(
-        onToggled: () => _loadData(),
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: AppTheme.surface,
+          title: const Text(
+            'Add symbol',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Defaults are XAUUSD and XAGUSD. Add any catalog symbol you want to monitor (e.g. EURUSD, STPRNG, BTCUSD).',
+                style: TextStyle(fontSize: 12, color: AppTheme.textSecondary, height: 1.35),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                textCapitalization: TextCapitalization.characters,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.textPrimary,
+                ),
+                decoration: InputDecoration(
+                  hintText: 'e.g. EURUSD',
+                  hintStyle: const TextStyle(color: AppTheme.textMuted, fontSize: 14),
+                  filled: true,
+                  fillColor: AppTheme.surfaceSubtle,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: const BorderSide(color: AppTheme.border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: const BorderSide(color: AppTheme.border),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: const BorderSide(color: AppTheme.accent),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                ),
+                onSubmitted: (v) => Navigator.pop(ctx, v.trim().toUpperCase()),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel', style: TextStyle(color: AppTheme.textMuted)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, controller.text.trim().toUpperCase()),
+              child: const Text('Add', style: TextStyle(color: AppTheme.accent, fontWeight: FontWeight.w700)),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (symbol == null || symbol.isEmpty) return;
+
+    try {
+      final result = await ApiService.toggleInstrument(symbol);
+      final isActive = result['is_active'] == true;
+      // If it was already active and toggle turned it off, turn it back on
+      if (!isActive) {
+        await ApiService.toggleInstrument(symbol);
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$symbol added to watchlist'),
+            backgroundColor: AppTheme.surfaceSubtle,
+          ),
+        );
+        await _loadData();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not add $symbol. Use a catalog symbol (e.g. EURUSD, STPRNG).'),
+            backgroundColor: AppTheme.downRed,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _removeSymbol(String symbol) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: const Text('Remove from watchlist?', style: TextStyle(fontSize: 16, color: AppTheme.textPrimary)),
+        content: Text(
+          'Stop monitoring $symbol for daily-profile signals?',
+          style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel', style: TextStyle(color: AppTheme.textMuted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove', style: TextStyle(color: AppTheme.downRed, fontWeight: FontWeight.w700)),
+          ),
+        ],
       ),
     );
+    if (confirm != true) return;
+
+    try {
+      await ApiService.toggleInstrument(symbol);
+      if (mounted) await _loadData();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to remove: $e'), backgroundColor: AppTheme.downRed),
+        );
+      }
+    }
   }
 
   @override
@@ -112,8 +239,8 @@ class _MarketsScreenState extends State<MarketsScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.add_rounded, size: 22),
-            tooltip: 'Add / Remove Pairs',
-            onPressed: _showCatalogModal,
+            tooltip: 'Add symbol',
+            onPressed: _showAddSymbolDialog,
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined, size: 20),
@@ -138,7 +265,12 @@ class _MarketsScreenState extends State<MarketsScreen> {
                 children: [
                   if (_errorMessage != null) _buildOfflineBanner(),
                   _buildSessionBar(),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Watchlist · defaults XAUUSD & XAGUSD · add your own anytime',
+                    style: TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                  ),
+                  const SizedBox(height: 12),
                   _buildWatchlistTable(),
                 ],
               ),
@@ -175,28 +307,21 @@ class _MarketsScreenState extends State<MarketsScreen> {
         border: Border.all(color: AppTheme.border),
       ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: active.isNotEmpty ? AppTheme.upGreen : AppTheme.textMuted,
+            ),
+          ),
+          const SizedBox(width: 8),
           Expanded(
-            child: Row(
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: active.isNotEmpty ? AppTheme.upGreen : AppTheme.textMuted,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Session: $activeStr',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textPrimary),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
+            child: Text(
+              'Session: $activeStr',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textPrimary),
+              overflow: TextOverflow.ellipsis,
             ),
           ),
           if (isOverlap) ...[
@@ -208,7 +333,7 @@ class _MarketsScreenState extends State<MarketsScreen> {
                 borderRadius: BorderRadius.circular(4),
               ),
               child: const Text(
-                'OVERLAP WINDOW',
+                'OVERLAP',
                 style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.accent),
               ),
             ),
@@ -230,17 +355,23 @@ class _MarketsScreenState extends State<MarketsScreen> {
         child: Column(
           children: [
             const Text(
-              'No active watchlist instruments',
+              'No symbols on your watchlist',
               style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Defaults seed XAUUSD & XAGUSD. Add any symbol you want to monitor.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
             ),
             const SizedBox(height: 12),
             OutlinedButton(
-              onPressed: _showCatalogModal,
+              onPressed: _showAddSymbolDialog,
               style: OutlinedButton.styleFrom(
                 side: const BorderSide(color: AppTheme.border),
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               ),
-              child: const Text('Browse Catalog & Add Pairs', style: TextStyle(color: AppTheme.textPrimary, fontSize: 12)),
+              child: const Text('Add symbol', style: TextStyle(color: AppTheme.textPrimary, fontSize: 12)),
             ),
           ],
         ),
@@ -255,7 +386,6 @@ class _MarketsScreenState extends State<MarketsScreen> {
       ),
       child: Column(
         children: [
-          // Table Header
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             decoration: const BoxDecoration(
@@ -268,8 +398,8 @@ class _MarketsScreenState extends State<MarketsScreen> {
                   child: Text('SYMBOL', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.textMuted)),
                 ),
                 Expanded(
-                  flex: 2,
-                  child: Text('STATUS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.textMuted)),
+                  flex: 3,
+                  child: Text('PROFILE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.textMuted)),
                 ),
                 Expanded(
                   flex: 3,
@@ -282,7 +412,6 @@ class _MarketsScreenState extends State<MarketsScreen> {
               ],
             ),
           ),
-          // Rows
           ListView.separated(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
@@ -292,19 +421,19 @@ class _MarketsScreenState extends State<MarketsScreen> {
               final item = _items[idx];
               final isPositive = item.isPositive;
               final chgColor = isPositive ? AppTheme.upGreen : AppTheme.downRed;
+              final profile = _profilesBySymbol[item.symbol.toUpperCase()];
+              final signal = profile?.signal;
+              final hasSignal = signal != null && (signal.isBuy || signal.isSell);
+              final profileLabel = hasSignal
+                  ? '${signal.action} · ${profile!.shortProfileLabel}'
+                  : (profile?.shortProfileLabel ?? 'Monitoring');
+              final profileColor = hasSignal
+                  ? (signal.isBuy ? AppTheme.upGreen : AppTheme.downRed)
+                  : AppTheme.textMuted;
 
               return InkWell(
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (ctx) => InstrumentScreen(
-                        symbol: item.symbol,
-                        onAnalyze: widget.onSelectInstrumentForAnalysis,
-                      ),
-                    ),
-                  );
-                },
+                onTap: () => widget.onSelectInstrumentForAnalysis(item.symbol),
+                onLongPress: () => _removeSymbol(item.symbol),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                   child: Row(
@@ -328,7 +457,7 @@ class _MarketsScreenState extends State<MarketsScreen> {
                         ),
                       ),
                       Expanded(
-                        flex: 2,
+                        flex: 3,
                         child: Row(
                           children: [
                             Container(
@@ -336,17 +465,20 @@ class _MarketsScreenState extends State<MarketsScreen> {
                               height: 6,
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
-                                color: item.marketStatus == 'Open' ? AppTheme.upGreen : AppTheme.textMuted,
+                                color: hasSignal
+                                    ? profileColor
+                                    : (item.marketStatus == 'Open' ? AppTheme.upGreen : AppTheme.textMuted),
                               ),
                             ),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(
-                                item.marketStatus,
+                                profileLabel,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 11,
-                                  color: item.marketStatus == 'Open' ? AppTheme.textSecondary : AppTheme.textMuted,
+                                  fontWeight: hasSignal ? FontWeight.w700 : FontWeight.w500,
+                                  color: profileColor,
                                 ),
                               ),
                             ),
@@ -384,203 +516,6 @@ class _MarketsScreenState extends State<MarketsScreen> {
                 ),
               );
             },
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CatalogBottomSheet extends StatefulWidget {
-  final VoidCallback onToggled;
-
-  const _CatalogBottomSheet({Key? key, required this.onToggled}) : super(key: key);
-
-  @override
-  State<_CatalogBottomSheet> createState() => _CatalogBottomSheetState();
-}
-
-class _CatalogBottomSheetState extends State<_CatalogBottomSheet> {
-  bool _isLoading = true;
-  List<dynamic> _items = [];
-  String _selectedCategory = 'all';
-
-  final List<Map<String, String>> _categories = [
-    {'id': 'all', 'label': 'All'},
-    {'id': 'volatility', 'label': 'Volatility (15)'},
-    {'id': 'crash_boom', 'label': 'Crash & Boom (14)'},
-    {'id': 'jump_step', 'label': 'Jump & Step (6)'},
-    {'id': 'dex', 'label': 'DEX Indices (6)'},
-    {'id': 'baskets', 'label': 'Baskets (5)'},
-    {'id': 'range_break', 'label': 'Range Break'},
-    {'id': 'daily_reset', 'label': 'Daily Indices'},
-    {'id': 'indices', 'label': 'Stock Indices (12)'},
-    {'id': 'metals', 'label': 'Metals'},
-    {'id': 'major_pairs', 'label': 'Forex Majors'},
-    {'id': 'crypto', 'label': 'Crypto'},
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchCatalog();
-  }
-
-  Future<void> _fetchCatalog() async {
-    setState(() => _isLoading = true);
-    try {
-      final res = await ApiService.getInstrumentCatalog();
-      setState(() {
-        _items = res['items'] ?? [];
-        _isLoading = false;
-      });
-    } catch (_) {
-      setState(() => _isLoading = false);
-    }
-  }
-
-  Future<void> _toggle(String symbol) async {
-    try {
-      await ApiService.toggleInstrument(symbol);
-      await _fetchCatalog();
-      widget.onToggled();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to toggle: $e'), backgroundColor: AppTheme.downRed),
-        );
-      }
-    }
-  }
-
-  List<dynamic> get _filteredItems {
-    if (_selectedCategory == 'all') return _items;
-    return _items.where((i) {
-      return i['market'] == _selectedCategory || i['submarket'] == _selectedCategory;
-    }).toList();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.85,
-      padding: const EdgeInsets.only(top: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Configure Watchlist', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                    Text('Toggle instruments to monitor and analyze', style: TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-                  ],
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close_rounded, size: 20, color: AppTheme.textMuted),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 34,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              scrollDirection: Axis.horizontal,
-              itemCount: _categories.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, idx) {
-                final cat = _categories[idx];
-                final isSelected = _selectedCategory == cat['id'];
-                return InkWell(
-                  onTap: () => setState(() => _selectedCategory = cat['id']!),
-                  borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: isSelected ? AppTheme.accent : AppTheme.surfaceSubtle,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: isSelected ? AppTheme.accent : AppTheme.border),
-                    ),
-                    child: Text(
-                      cat['label']!,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                        color: isSelected ? Colors.white : AppTheme.textSecondary,
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          const Divider(color: AppTheme.border, height: 20),
-          Expanded(
-            child: _isLoading
-                ? const Center(child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.textSecondary))
-                : _filteredItems.isEmpty
-                    ? const Center(child: Text('No instruments in this category', style: TextStyle(color: AppTheme.textMuted, fontSize: 13)))
-                    : ListView.builder(
-                        itemCount: _filteredItems.length,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        itemBuilder: (context, idx) {
-                          final item = _filteredItems[idx];
-                          final sym = item['symbol'] as String;
-                          final name = item['display_name'] as String;
-                          final sub = item['submarket'] as String;
-                          final isActive = item['is_active'] as bool? ?? false;
-
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 6),
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: AppTheme.surfaceSubtle,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: isActive ? AppTheme.accent.withOpacity(0.4) : AppTheme.border),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Text(sym, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppTheme.textPrimary)),
-                                        if (sym == 'R_75' || sym.contains('VOLATILITY') || sym.contains('75')) ...[
-                                          const SizedBox(width: 6),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                                            decoration: BoxDecoration(
-                                              color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                                              borderRadius: BorderRadius.circular(4),
-                                              border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
-                                            ),
-                                            child: const Text('⚡ UT BOT', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Color(0xFF10B981))),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                    Text('$name • ${sub.toUpperCase()}', style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
-                                  ],
-                                ),
-                                Switch.adaptive(
-                                  value: isActive,
-                                  activeColor: AppTheme.accent,
-                                  onChanged: (_) => _toggle(sym),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
           ),
         ],
       ),

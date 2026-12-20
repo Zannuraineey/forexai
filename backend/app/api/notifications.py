@@ -1,6 +1,7 @@
 from typing import List, Optional, Any
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from datetime import datetime, timezone
 
 from app.core.database import get_db
 from app.services.notifications.notification_service import NotificationService
@@ -10,9 +11,7 @@ from app.schemas.notification import (
     NotificationRead,
     NotificationRuleConfig,
 )
-from app.schemas.ai_analysis import AnalysisRecordRead
-from app.models.analysis import AnalysisStateEnum
-from datetime import datetime, timezone
+from app.models.notification import Device
 
 router = APIRouter(tags=["Notifications & Devices"])
 
@@ -45,7 +44,6 @@ async def get_notification_system_status(db: AsyncSession = Depends(get_db)):
     Returns Firebase Admin SDK initialization status and device count.
     """
     from app.services.notifications.notification_service import _get_firebase_app
-    from app.models.analysis import Device
     from sqlalchemy import select, func
 
     fb_app = _get_firebase_app()
@@ -67,9 +65,17 @@ async def get_notification_settings():
     """
     return NotificationService.DEFAULT_CONFIG
 
+@router.post("/notifications/settings", response_model=NotificationRuleConfig)
+async def update_notification_settings(config: NotificationRuleConfig):
+    """
+    Updates notification rule configuration.
+    """
+    NotificationService.DEFAULT_CONFIG = config
+    return NotificationService.DEFAULT_CONFIG
+
 @router.post("/notifications/test-dispatch", response_model=Optional[NotificationRead])
 async def test_notification_dispatch(
-    symbol: str = "EURUSD",
+    symbol: str = "XAUUSD",
     timeframe: str = "15m",
     db: AsyncSession = Depends(get_db),
 ):
@@ -77,92 +83,13 @@ async def test_notification_dispatch(
     Triggers a test decoupled dispatch to registered mobile devices.
     """
     service = NotificationService(db)
-    dummy_analysis = AnalysisRecordRead(
-        id=99999,
-        symbol=symbol.upper(),
-        instrument_id=1,
-        timeframe=timeframe,
-        timestamp_utc=datetime.now(timezone.utc),
-        session_name="london",
-        model_version="test-v1",
-        state=AnalysisStateEnum.VALID_SETUP,
-        summary="Test notification: All strategy criteria met on test bar.",
-        condition_breakdown=[],
-        ambiguities_detected=[],
-        created_at=datetime.now(timezone.utc),
-    )
-    return await service.evaluate_and_dispatch(dummy_analysis, user_id=1)
-
-@router.post("/notifications/settings", response_model=NotificationRuleConfig)
-async def update_notification_settings(config: NotificationRuleConfig):
-    """
-    Updates notification rule configuration including user-selected UT Bot pairs.
-    """
-    NotificationService.DEFAULT_CONFIG = config
-    return NotificationService.DEFAULT_CONFIG
-
-@router.post("/notifications/test-ut-bot", response_model=Optional[NotificationRead])
-async def test_ut_bot_dispatch(
-    symbol: str = "R_75",
-    timeframe: str = "15m",
-    signal: str = "BUY",
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Triggers an immediate test UT Bot push notification for a user-selected pair.
-    """
-    service = NotificationService(db)
-    test_result = {
-        "signal": signal.upper(),
-        "current_price": 451.25,
-        "trailing_stop": 448.10,
-        "ema_200": 446.50,
-        "rsi": 58.2,
+    dummy_alert = {
+        "id": 99999,
+        "symbol": symbol.upper(),
+        "timeframe": timeframe,
+        "state": "VALID_SETUP",
+        "summary": f"Test alert: Signal criteria met on {symbol.upper()} ({timeframe}).",
     }
     cfg = NotificationService.DEFAULT_CONFIG.model_copy()
     cfg.cooldown_minutes = 0
-    if symbol.upper() not in [p.upper() for p in cfg.ut_bot_pairs]:
-        cfg.ut_bot_pairs.append(symbol.upper())
-    return await service.dispatch_ut_bot_alert(
-        symbol=symbol.upper(),
-        timeframe=timeframe,
-        ut_result=test_result,
-        user_id=1,
-        rule_cfg=cfg,
-    )
-
-
-@router.post("/notifications/test-msnr", response_model=Optional[NotificationRead])
-async def test_msnr_dispatch(
-    symbol: str = "XAUUSD",
-    timeframe: str = "15m",
-    direction: str = "BULLISH",
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Triggers an immediate test MSNR Key Level setup push notification to all registered FCM devices.
-    Includes 50% Consequent Encroachment (CE), Classic V zone, and SMT Divergence.
-    """
-    service: Any = NotificationService(db)
-    test_setup = {
-        "direction": direction.upper(),
-        "setup_type": "DAILY_PROFILE_2_NY_REVERSAL",
-        "entry_price": 4106.21,
-        "stop_loss": 4098.50,
-        "target_1": 4125.00,
-        "target_2": 4180.00,
-        "risk_reward": 9.5,
-        "session_phase": "DISTRIBUTION_NY_AM",
-        "smt_confluence": {"divergence_type": "BULLISH_SMT", "correlated_symbol": "XAGUSD"},
-        "summary": "MSNR Classic V Support swept into 50% CE equilibrium @ 4106.21. Bullish SMT Divergence confirmed with XAGUSD Silver.",
-    }
-    cfg = NotificationService.DEFAULT_CONFIG.model_copy()
-    cfg.cooldown_minutes = 0
-    return await service.dispatch_msnr_setup_alert(
-        symbol=symbol.upper(),
-        setup=test_setup,
-        timeframe=timeframe,
-        user_id=1,
-        rule_cfg=cfg,
-    )
-
+    return await service.evaluate_and_dispatch(dummy_alert, user_id=1, config=cfg)

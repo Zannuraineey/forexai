@@ -4,8 +4,6 @@ from httpx import AsyncClient, ASGITransport
 
 from app.main import app
 from app.core.database import get_db
-from app.models.analysis import AnalysisStateEnum
-from app.schemas.ai_analysis import AnalysisRecordRead
 from app.schemas.notification import DeviceRegistrationRequest, NotificationRuleConfig
 from app.services.notifications import NotificationService
 
@@ -24,45 +22,32 @@ async def test_device_registration_and_notification_dispatch(db_session):
     assert dev.fcm_token == "sample-fcm-token-12345"
 
     # 2. Case A: NO_SETUP -> Notification should NOT be dispatched
-    no_setup_analysis = AnalysisRecordRead(
-        id=101,
-        symbol="EURUSD",
-        instrument_id=1,
-        timeframe="15m",
-        timestamp_utc=datetime.now(timezone.utc),
-        session_name="london",
-        model_version="test-v1",
-        state=AnalysisStateEnum.NO_SETUP,
-        summary="No conditions met.",
-        condition_breakdown=[],
-        ambiguities_detected=[],
-        created_at=datetime.now(timezone.utc),
-    )
-    notif_none = await svc.evaluate_and_dispatch(no_setup_analysis, user_id=1)
+    no_setup_alert = {
+        "id": 101,
+        "symbol": "XAUUSD",
+        "timeframe": "15m",
+        "state": "NO_SETUP",
+        "summary": "No conditions met.",
+    }
+    notif_none = await svc.evaluate_and_dispatch(no_setup_alert, user_id=1)
     assert notif_none is None
 
     # 3. Case B: VALID_SETUP -> Notification should be dispatched
-    valid_analysis = AnalysisRecordRead(
-        id=102,
-        symbol="EURUSD",
-        instrument_id=1,
-        timeframe="15m",
-        timestamp_utc=datetime.now(timezone.utc),
-        session_name="london",
-        model_version="test-v1",
-        state=AnalysisStateEnum.VALID_SETUP,
-        summary="Valid breakout confirmed with all conditions satisfied.",
-        condition_breakdown=[],
-        ambiguities_detected=[],
-        created_at=datetime.now(timezone.utc),
-    )
-    notif = await svc.evaluate_and_dispatch(valid_analysis, user_id=1)
+    valid_alert = {
+        "id": 102,
+        "symbol": "XAUUSD",
+        "timeframe": "15m",
+        "state": "VALID_SETUP",
+        "summary": "Valid setup confirmed for Gold.",
+    }
+    cfg = NotificationRuleConfig(notify_on_signal=True, cooldown_minutes=15, symbols_whitelist=["XAUUSD"])
+    notif = await svc.evaluate_and_dispatch(valid_alert, user_id=1, config=cfg)
     assert notif is not None
     assert notif.status in ["SENT", "SENT_SIMULATED"]
-    assert "EURUSD" in notif.title
+    assert "XAUUSD" in notif.title
 
     # 4. Deduplication: immediate duplicate should be suppressed
-    duplicate_notif = await svc.evaluate_and_dispatch(valid_analysis, user_id=1)
+    duplicate_notif = await svc.evaluate_and_dispatch(valid_alert, user_id=1, config=cfg)
     assert duplicate_notif is None
 
 @pytest.mark.asyncio
@@ -86,10 +71,10 @@ async def test_notification_api_endpoints(db_session):
             # Query settings
             settings_res = await client.get("/api/v1/notifications/settings")
             assert settings_res.status_code == 200
-            assert settings_res.json()["notify_on_valid_setup"] is True
+            assert settings_res.json()["notify_on_signal"] is True
 
             # Trigger test dispatch
-            dispatch_res = await client.post("/api/v1/notifications/test-dispatch?symbol=GBPUSD")
+            dispatch_res = await client.post("/api/v1/notifications/test-dispatch?symbol=XAUUSD")
             assert dispatch_res.status_code == 200
             data = dispatch_res.json()
             assert data is not None
@@ -99,28 +84,11 @@ async def test_notification_api_endpoints(db_session):
             list_res = await client.get("/api/v1/notifications")
             assert list_res.status_code == 200
             assert len(list_res.json()) >= 1
-
-            # Test Trade Lifecycle Endpoint
-            lifecycle_res = await client.post(
-                "/api/v1/analysis/lifecycle-event",
-                json={
-                    "symbol": "XAUUSD",
-                    "event_type": "TP1_HIT_MOVE_TO_BE",
-                    "price": 2640.50,
-                    "timeframe": "15m",
-                    "action": "SELL LIMIT",
-                    "details": "TP1 achieved, move SL to BE.",
-                }
-            )
-            assert lifecycle_res.status_code == 200
-            assert lifecycle_res.json()["status"] == "success"
-            assert lifecycle_res.json()["event_type"] == "TP1_HIT_MOVE_TO_BE"
     finally:
         app.dependency_overrides.clear()
 
 @pytest.mark.asyncio
-async def test_structured_trade_setup_and_lifecycle_notifications(db_session):
-    from app.schemas.ai_analysis import TradeSetup, TradeTarget, InvalidationRule
+async def test_trade_lifecycle_notifications(db_session):
     svc = NotificationService(db_session)
 
     # 1. Register device
@@ -130,79 +98,33 @@ async def test_structured_trade_setup_and_lifecycle_notifications(db_session):
         user_id=1,
     ))
 
-    # 2. Test VALID_SETUP with TradeSetup payload
-    trade_setup = TradeSetup(
-        action="SELL LIMIT",
-        entry_price=2650.0,
-        stop_loss=2655.0,
-        take_profit=2635.0,
-        risk_pips=50.0,
-        targets={
-            "tp1": TradeTarget(price=2642.5, rr=1.5, action="CLOSE_40_PERCENT_AND_MOVE_SL_TO_BE"),
-            "tp2": TradeTarget(price=2635.0, rr=3.0, action="CLOSE_40_PERCENT_AT_LIQUIDITY"),
-            "tp3": TradeTarget(price=2625.0, rr=5.0, action="TRAIL_20_PERCENT_RUNNER"),
-        },
-        invalidation=InvalidationRule(expiry_minutes=30, cancel_if_touched=2642.5),
-        confluence=["Asian High Swept", "Judas Reversal Wick", "Displacement MSS"],
-        grade="Grade A+",
-        session="London Open",
-        model="London 3-Step",
-        rr_ratio=3.0,
-        sl_buffer_pips=15.0,
-    )
-
-    analysis = AnalysisRecordRead(
-        id=201,
-        symbol="XAUUSD",
-        instrument_id=1,
-        timeframe="15m",
-        timestamp_utc=datetime.now(timezone.utc),
-        session_name="london",
-        model_version="test-v1",
-        state=AnalysisStateEnum.VALID_SETUP,
-        summary="🎯 VALID SETUP [SELL LIMIT]: XAUUSD (Grade A+ • London Open).",
-        condition_breakdown=[],
-        ambiguities_detected=[],
-        trade_setup=trade_setup,
-        created_at=datetime.now(timezone.utc),
-    )
-
-    notif = await svc.evaluate_and_dispatch(analysis, user_id=1)
-    assert notif is not None
-    assert "SELL LIMIT" in notif.title
-    assert "2650" in notif.body
-    assert notif.payload["type"] == "TRADE_SETUP_ALERT"
-    assert notif.payload["action"] == "SELL LIMIT"
-    assert notif.payload["entry_price"] == "2650.0"
-
-    # 3. Test Lifecycle Event: ENTRY_FILLED
+    # 2. Test Lifecycle Event: ENTRY_FILLED
     n_fill = await svc.dispatch_trade_lifecycle_update(
         symbol="XAUUSD",
         event_type="ENTRY_FILLED",
         price=2650.0,
-        action="SELL LIMIT",
+        action="BUY LIMIT",
         user_id=1,
     )
     assert n_fill is not None
     assert "ORDER FILLED" in n_fill.title
 
-    # 4. Test Lifecycle Event: TP1_HIT_MOVE_TO_BE
+    # 3. Test Lifecycle Event: TP1_HIT_MOVE_TO_BE
     n_tp1 = await svc.dispatch_trade_lifecycle_update(
         symbol="XAUUSD",
         event_type="TP1_HIT_MOVE_TO_BE",
-        price=2642.5,
+        price=2665.0,
         user_id=1,
     )
     assert n_tp1 is not None
     assert "MOVE SL TO BREAK-EVEN" in n_tp1.title
 
-    # 5. Test Lifecycle Event: SETUP_CANCELLED (front-run detection)
+    # 4. Test Lifecycle Event: SETUP_CANCELLED
     n_cancel = await svc.dispatch_trade_lifecycle_update(
         symbol="XAUUSD",
         event_type="SETUP_CANCELLED",
-        price=2642.5,
+        price=2640.0,
         user_id=1,
     )
     assert n_cancel is not None
     assert "CANCELLED" in n_cancel.title
-

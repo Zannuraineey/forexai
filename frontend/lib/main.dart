@@ -48,7 +48,7 @@ void _handleNotificationOpen(RemoteMessage? message) {
   }
   // Fallback: search title or body for known symbol
   final text = '${message.notification?.title ?? ''} ${message.notification?.body ?? ''}'.toUpperCase();
-  for (final s in ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCHF', 'USDCAD', 'XAGUSD']) {
+  for (final s in ['XAUUSD', 'XAGUSD']) {
     if (text.contains(s)) {
       shellKey.currentState?.navigateToAnalysis(s);
       return;
@@ -330,7 +330,7 @@ class MainNavigationShell extends StatefulWidget {
 
 class MainNavigationShellState extends State<MainNavigationShell> {
   int _currentIndex = 0;
-  String _selectedSymbolForAnalysis = 'EURUSD';
+  String _selectedSymbolForAnalysis = 'XAUUSD';
   final Set<int> _loadedTabs = {0};
 
   void navigateToAnalysis(String symbol) {

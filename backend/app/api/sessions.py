@@ -1,74 +1,84 @@
 from datetime import datetime, timezone
-from typing import Optional
-from fastapi import APIRouter, Depends, Query, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-
-from app.core.database import get_db
-from app.models.instrument import Instrument
-from app.models.candle import Candle
-from app.schemas.candle import CandleRead
-from app.services.session import SessionEngine, CurrentSessionState
+from typing import Dict, Any, Optional
+from fastapi import APIRouter
 
 router = APIRouter(prefix="/sessions", tags=["Trading Sessions"])
 
-@router.get("/current", response_model=CurrentSessionState)
+
+def _build_session_state(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """
+    Authoritative Asia / London / New York windows used by the daily profile engine.
+    Asia 00–07, London 07–13, New York 12–20 UTC (overlap 12–16).
+    """
+    now = now or datetime.now(timezone.utc)
+    hour = now.hour
+
+    asia_active = 0 <= hour < 7
+    london_active = 7 <= hour < 13
+    ny_active = 12 <= hour < 20
+    is_overlap = 12 <= hour < 16
+
+    active = []
+    if asia_active:
+        active.append("asia")
+    if london_active:
+        active.append("london")
+    if ny_active:
+        active.append("new_york")
+
+    if is_overlap:
+        primary_session = "LONDON / NY OVERLAP"
+        overlap_name = "London - New York Overlap"
+    elif ny_active:
+        primary_session = "NEW YORK"
+        overlap_name = None
+    elif london_active:
+        primary_session = "LONDON"
+        overlap_name = None
+    elif asia_active:
+        primary_session = "ASIA"
+        overlap_name = None
+    else:
+        primary_session = "OFF_HOURS"
+        overlap_name = None
+
+    def window(name: str, start: str, end: str, is_active: bool) -> Dict[str, Any]:
+        return {
+            "name": name,
+            "timezone_name": "UTC",
+            "is_active": is_active,
+            "local_start_time": start,
+            "local_end_time": end,
+            "current_local_time": now.strftime("%H:%M"),
+            "start_utc": start,
+            "end_utc": end,
+            "start": start,
+            "end": end,
+            "status": "ACTIVE" if is_active else ("COMPLETED" if _ended(hour, end) else "UPCOMING"),
+        }
+
+    def _ended(h: int, end_hhmm: str) -> bool:
+        end_h = int(end_hhmm.split(":")[0])
+        return h >= end_h
+
+    return {
+        "timestamp_utc": now.isoformat(),
+        "active_sessions": active,
+        "is_overlap": is_overlap,
+        "overlap_name": overlap_name,
+        "primary_session": primary_session,
+        "session_windows": {
+            "asia": window("Asia", "00:00", "07:00", asia_active),
+            "london": window("London", "07:00", "13:00", london_active),
+            "new_york": window("New York", "12:00", "20:00", ny_active),
+        },
+        "session_levels": {},
+    }
+
+
+@router.get("/current")
 async def get_current_session():
     """
-    Returns real-time session status, active sessions, overlaps, and IANA timezone windows.
+    Returns real-time Asia / London / New York session status and overlap window.
     """
-    now_utc = datetime.now(timezone.utc)
-    return SessionEngine.evaluate_sessions(dt_utc=now_utc)
-
-@router.get("/evaluate", response_model=CurrentSessionState)
-async def evaluate_session_at_timestamp(
-    timestamp_utc: datetime = Query(..., description="UTC timestamp to evaluate (ISO format)")
-):
-    """
-    Evaluates session status, active sessions, and overlaps for any given historical or future UTC timestamp.
-    """
-    return SessionEngine.evaluate_sessions(dt_utc=timestamp_utc)
-
-@router.get("/levels/{symbol}", response_model=CurrentSessionState)
-async def get_session_levels_for_symbol(
-    symbol: str,
-    timeframe: str = Query("15m", description="Intraday timeframe to fetch session candles"),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Computes Asian, London, and New York session high/low/range levels
-    and sweeps for the specified instrument using candles from the current day.
-    """
-    # 1. Fetch instrument
-    inst_res = await db.execute(select(Instrument).where(Instrument.symbol == symbol.upper()))
-    instrument = inst_res.scalar_one_or_none()
-    if not instrument:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Instrument '{symbol}' not found."
-        )
-
-    # 2. Get start of today in UTC
-    now_utc = datetime.now(timezone.utc)
-    start_of_day = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
-
-    # 3. Query candles for today
-    stmt = (
-        select(Candle)
-        .where(
-            Candle.instrument_id == instrument.id,
-            Candle.timeframe == timeframe,
-            Candle.timestamp_utc >= start_of_day,
-        )
-        .order_by(Candle.timestamp_utc.asc())
-    )
-    res = await db.execute(stmt)
-    db_candles = res.scalars().all()
-    candles_read = [CandleRead.model_validate(c) for c in db_candles]
-
-    pip_size = float(instrument.pip_size) if instrument.pip_size else 0.0001
-    return SessionEngine.evaluate_sessions(
-        dt_utc=now_utc,
-        candles_today=candles_read,
-        pip_size=pip_size,
-    )
+    return _build_session_state()

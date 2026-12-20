@@ -96,6 +96,61 @@ class CurrentSessionState {
     required this.sessionLevels,
   });
 
+  factory CurrentSessionState.empty() {
+    return CurrentSessionState(
+      timestampUtc: DateTime.now().toUtc().toIso8601String(),
+      activeSessions: const [],
+      isOverlap: false,
+      overlapName: null,
+      primarySession: null,
+      sessionWindows: const {},
+      sessionLevels: const {},
+    );
+  }
+
+  factory CurrentSessionState.now() {
+    final now = DateTime.now().toUtc();
+    final hour = now.hour;
+    final active = <String>[];
+
+    // Matches backend daily-profile windows (UTC):
+    // Asia 00–07, London 07–13, New York 12–20, overlap 12–16
+    if (hour >= 0 && hour < 7) {
+      active.add('asia');
+    }
+    if (hour >= 7 && hour < 13) {
+      active.add('london');
+    }
+    if (hour >= 12 && hour < 20) {
+      active.add('new_york');
+    }
+
+    final isOverlap = hour >= 12 && hour < 16;
+    final overlapName = isOverlap ? 'London - New York Overlap' : null;
+    String primarySession;
+    if (isOverlap) {
+      primarySession = 'LONDON / NY OVERLAP';
+    } else if (active.contains('new_york')) {
+      primarySession = 'NEW YORK';
+    } else if (active.contains('london')) {
+      primarySession = 'LONDON';
+    } else if (active.contains('asia')) {
+      primarySession = 'ASIA';
+    } else {
+      primarySession = 'OFF_HOURS';
+    }
+
+    return CurrentSessionState(
+      timestampUtc: now.toIso8601String(),
+      activeSessions: active,
+      isOverlap: isOverlap,
+      overlapName: overlapName,
+      primarySession: primarySession,
+      sessionWindows: const {},
+      sessionLevels: const {},
+    );
+  }
+
   factory CurrentSessionState.fromJson(Map<String, dynamic> json) {
     final windows = <String, SessionWindowInfo>{};
     if (json['session_windows'] != null) {

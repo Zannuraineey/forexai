@@ -20,19 +20,44 @@ async def get_watchlist_summary(
     symbol, last_price, change_pct, session, and market_status.
     """
     from app.models.instrument import Instrument
-    from app.services.session.session_engine import SessionEngine
+    from app.services.market_data.catalog import DEFAULT_WATCHLIST, CATALOG_BY_SYMBOL
     from sqlalchemy import select
 
     stmt = select(Instrument).where(Instrument.is_active == True).order_by(Instrument.symbol)
     result = await db.execute(stmt)
-    instruments = result.scalars().all()
+    instruments = list(result.scalars().all())
 
-    current_session = SessionEngine.evaluate_sessions(datetime.now(timezone.utc))
-    primary_session = (
-        current_session.primary_session.capitalize()
-        if current_session.primary_session
-        else ("Overlap" if current_session.is_overlap else "Off-Session")
-    )
+    # Seed default watchlist (XAUUSD / XAGUSD) when DB has no active instruments
+    if not instruments:
+        for sym in DEFAULT_WATCHLIST:
+            info = CATALOG_BY_SYMBOL.get(sym)
+            if not info:
+                continue
+            inst = Instrument(
+                symbol=sym,
+                base_asset=info["base_asset"],
+                quote_asset=info["quote_asset"],
+                pip_size=info["pip_size"],
+                is_active=True,
+            )
+            db.add(inst)
+            instruments.append(inst)
+        await db.commit()
+        for inst in instruments:
+            await db.refresh(inst)
+
+    now = datetime.now(timezone.utc)
+    hour = now.hour
+    if 12 <= hour < 16:
+        primary_session = "London/NY Overlap"
+    elif 12 <= hour < 20:
+        primary_session = "New York"
+    elif 7 <= hour < 13:
+        primary_session = "London"
+    elif 0 <= hour < 7:
+        primary_session = "Asia"
+    else:
+        primary_session = "Off-Session"
 
     svc = CandleService(db)
     summary = []

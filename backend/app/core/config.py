@@ -35,22 +35,8 @@ class Settings(BaseSettings):
 
     # Initial Instruments
     TARGET_INSTRUMENTS: List[str] = [
-        "XAUUSD",
-        "XAGUSD",
-        "EURUSD",
-        "GBPUSD",
-        "USDJPY",
-        "AUDUSD",
-        "USDCHF",
-        "USDCAD",
-        "BTCUSD",
-        "R_10",
-        "R_25",
-        "R_50",
-        "R_75",
-        "R_100",
-        "BOOM1000",
-        "CRASH1000",
+        "XAUUSD",   # Gold  — default watchlist
+        "XAGUSD",   # Silver — default watchlist
     ]
 
     # Target Timeframes (1m, 5m, 15m, 1h, 4h, 1d)

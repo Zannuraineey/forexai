@@ -69,6 +69,33 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         finally:
             await session.close()
 
+async def _seed_default_watchlist() -> None:
+    """Ensure XAUUSD and XAGUSD exist as active watchlist instruments."""
+    from sqlalchemy import select
+    from app.models.instrument import Instrument
+    from app.services.market_data.catalog import DEFAULT_WATCHLIST, CATALOG_BY_SYMBOL
+
+    async with async_session_factory() as session:
+        for sym in DEFAULT_WATCHLIST:
+            info = CATALOG_BY_SYMBOL.get(sym)
+            if not info:
+                continue
+            res = await session.execute(select(Instrument).where(Instrument.symbol == sym))
+            existing = res.scalar_one_or_none()
+            if existing is None:
+                session.add(
+                    Instrument(
+                        symbol=sym,
+                        base_asset=info["base_asset"],
+                        quote_asset=info["quote_asset"],
+                        pip_size=info["pip_size"],
+                        is_active=True,
+                    )
+                )
+                logger.info(f"Seeded default watchlist instrument: {sym}")
+        await session.commit()
+
+
 async def init_db() -> None:
     """
     Initialize database tables.
@@ -85,6 +112,7 @@ async def init_db() -> None:
             except Exception:
                 pass  # Column already exists or table freshly created
         logger.info(f"Database tables initialized successfully using {engine.url.drivername}.")
+        await _seed_default_watchlist()
     except Exception as exc:
         if "sqlite" not in str(engine.url):
             logger.warning(
@@ -102,5 +130,6 @@ async def init_db() -> None:
                 except Exception:
                     pass
             logger.info("Local SQLite database initialized and ready at ./forex_ai.db.")
+            await _seed_default_watchlist()
         else:
             raise

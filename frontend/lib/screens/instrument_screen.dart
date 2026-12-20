@@ -12,10 +12,10 @@ class InstrumentScreen extends StatefulWidget {
   final Function(String symbol)? onAnalyze;
 
   const InstrumentScreen({
-    Key? key,
+    super.key,
     required this.symbol,
     this.onAnalyze,
-  }) : super(key: key);
+  });
 
   @override
   State<InstrumentScreen> createState() => _InstrumentScreenState();
@@ -36,7 +36,7 @@ class _InstrumentScreenState extends State<InstrumentScreen> {
 
   bool get _isSyntheticIndex {
     final s = widget.symbol.toUpperCase();
-    return s.startsWith('R_') || s.startsWith('BOOM') || s.startsWith('CRASH') || s.startsWith('1HZ') || s.contains('VOLATILITY');
+    return s.startsWith('R_') || s.startsWith('1HZ') || s.startsWith('JD') || s.startsWith('STP') || s.contains('VOLATILITY');
   }
 
   @override
@@ -153,6 +153,17 @@ class _InstrumentScreenState extends State<InstrumentScreen> {
           : ListView(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               children: [
+                if (_errorMessage != null)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.downRed.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: AppTheme.downRed.withValues(alpha: 0.3)),
+                    ),
+                    child: Text(_errorMessage!, style: const TextStyle(fontSize: 11, color: AppTheme.downRed)),
+                  ),
                 // Header: Symbol, Price, % Change
                 Text(
                   widget.symbol,

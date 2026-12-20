@@ -3,7 +3,6 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 import '../models/session_state.dart';
-import '../models/strategy_instruction.dart';
 import '../models/macro_ai_config.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -22,11 +21,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _defaultTimeframe = '15m';
   bool _multiTimeframeConfirmation = true;
 
-  // 3. Strategy Instructions
-  StrategySessionsConfig? _strategyConfig;
-  bool _isLoadingStrategy = false;
-
-  // 4. Notification Preferences
+  // 3. Notification Preferences
   bool _notifyValid = true;
   bool _notifyPotential = true;
   bool _notifyWatch = false;
@@ -70,7 +65,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadAllSettingsData() async {
     _loadSessionInfo();
-    _loadStrategyInfo();
     _loadMacroAiConfig();
     _silentlySyncDeviceToken();
   }
@@ -113,21 +107,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _loadStrategyInfo() async {
-    setState(() => _isLoadingStrategy = true);
-    try {
-      final cfg = await ApiService.getStrategySessions();
-      if (mounted) {
-        setState(() {
-          _strategyConfig = cfg;
-          _isLoadingStrategy = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _isLoadingStrategy = false);
-    }
-  }
-
   Future<void> _sendTestPush() async {
     setState(() => _isSendingTestPush = true);
     try {
@@ -157,222 +136,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _isSendingTestPush = false);
     }
-  }
-
-  void _showInstructionEditorModal(String sessionName, String currentInstructions, int version) {
-    final editCtrl = TextEditingController(text: currentInstructions);
-    final summaryCtrl = TextEditingController();
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: AppTheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) {
-        return Padding(
-          padding: EdgeInsets.only(
-            left: 16,
-            right: 16,
-            top: 16,
-            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      '${sessionName.toUpperCase()} STRATEGY INSTRUCTIONS (v$version)',
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.textPrimary,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _showVersionHistoryModal(sessionName);
-                    },
-                    child: const Text('Version History', style: TextStyle(fontSize: 12, color: AppTheme.accent)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: editCtrl,
-                maxLines: 8,
-                style: const TextStyle(fontSize: 13, height: 1.4, fontFamily: 'monospace', color: AppTheme.textPrimary),
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: AppTheme.background,
-                  hintText: 'Enter structured session trading rules...',
-                  hintStyle: const TextStyle(color: AppTheme.textMuted),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: const BorderSide(color: AppTheme.border),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: const BorderSide(color: AppTheme.accent),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: summaryCtrl,
-                style: const TextStyle(fontSize: 12, color: AppTheme.textPrimary),
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: AppTheme.background,
-                  labelText: 'Change summary (Audit Trail)',
-                  labelStyle: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: const BorderSide(color: AppTheme.border),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Cancel', style: TextStyle(color: AppTheme.textMuted)),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.surfaceSubtle,
-                      foregroundColor: AppTheme.textPrimary,
-                      side: const BorderSide(color: AppTheme.border),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                    ),
-                    onPressed: () async {
-                      final text = editCtrl.text.trim();
-                      if (text.isNotEmpty) {
-                        try {
-                          await ApiService.updateSessionStrategy(
-                            sessionName: sessionName,
-                            instructions: text,
-                            changeSummary: summaryCtrl.text.trim().isEmpty ? null : summaryCtrl.text.trim(),
-                          );
-                          Navigator.pop(ctx);
-                          _loadStrategyInfo();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              backgroundColor: AppTheme.surfaceSubtle,
-                              content: Text('Updated $sessionName strategy rules', style: const TextStyle(color: AppTheme.upGreen)),
-                            ),
-                          );
-                        } catch (e) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              backgroundColor: AppTheme.surfaceSubtle,
-                              content: Text('Update failed: $e', style: const TextStyle(color: AppTheme.downRed)),
-                            ),
-                          );
-                        }
-                      }
-                    },
-                    child: const Text('Save & Increment Version', style: TextStyle(fontWeight: FontWeight.w600)),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  void _showVersionHistoryModal(String sessionName) async {
-    showDialog(
-      context: context,
-      builder: (ctx) {
-        return FutureBuilder<List<InstructionVersionItem>>(
-          future: ApiService.getSessionHistory(sessionName),
-          builder: (context, snapshot) {
-            return AlertDialog(
-              backgroundColor: AppTheme.surface,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              title: Text(
-                '${sessionName.toUpperCase()} Version History',
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
-              ),
-              content: SizedBox(
-                width: double.maxFinite,
-                height: 320,
-                child: snapshot.connectionState == ConnectionState.waiting
-                    ? const Center(child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.textSecondary))
-                    : (snapshot.hasError || snapshot.data == null || snapshot.data!.isEmpty)
-                        ? const Center(child: Text('No historical revisions recorded', style: TextStyle(color: AppTheme.textMuted)))
-                        : ListView.separated(
-                            itemCount: snapshot.data!.length,
-                            separatorBuilder: (_, __) => const Divider(height: 1, color: AppTheme.borderSubtle),
-                            itemBuilder: (context, i) {
-                              final item = snapshot.data![i];
-                              final summaryText = item.changeSummary ?? 'No description';
-                              return ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                title: Text('Version ${item.version}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppTheme.textPrimary)),
-                                subtitle: Text(summaryText.isEmpty ? 'No description' : summaryText, style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
-                                trailing: TextButton(
-                                  onPressed: () async {
-                                    try {
-                                      await ApiService.rollbackSessionStrategy(
-                                        sessionName: sessionName,
-                                        targetVersion: item.version,
-                                        reason: 'User rollback to v${item.version}',
-                                      );
-                                      if (mounted) {
-                                        Navigator.pop(ctx);
-                                        _loadStrategyInfo();
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(
-                                            backgroundColor: AppTheme.surfaceSubtle,
-                                            content: Text('Rolled back to v${item.version}', style: const TextStyle(color: AppTheme.upGreen)),
-                                          ),
-                                        );
-                                      }
-                                    } catch (e) {
-                                      if (mounted) {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(
-                                            backgroundColor: AppTheme.surfaceSubtle,
-                                            content: Text('Rollback failed: $e', style: const TextStyle(color: AppTheme.downRed)),
-                                          ),
-                                        );
-                                      }
-                                    }
-                                  },
-                                  child: const Text('Rollback', style: TextStyle(fontSize: 11, color: AppTheme.accent)),
-                                ),
-                              );
-                            },
-                          ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Close', style: TextStyle(color: AppTheme.textMuted)),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
   }
 
   @override
@@ -406,18 +169,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _buildTimeframesCard(),
           const SizedBox(height: 18),
 
-          // 3. Strategy Instructions
-          _buildSectionHeader('3. STRATEGY INSTRUCTIONS'),
-          _buildInstructionsCard(),
-          const SizedBox(height: 18),
-
-          // 4. Notification Preferences
-          _buildSectionHeader('4. NOTIFICATION PREFERENCES'),
+          // 3. Notification Preferences
+          _buildSectionHeader('3. NOTIFICATION PREFERENCES'),
           _buildNotificationPreferencesCard(),
           const SizedBox(height: 18),
 
-          // 5. AI Reasoning Engine (SaaS Model)
-          _buildSectionHeader('5. AI MACRO REASONING ENGINE (SAAS)'),
+          // 4. AI Reasoning Engine (SaaS Model)
+          _buildSectionHeader('4. AI MACRO REASONING ENGINE (SAAS)'),
           _buildAiEngineCard(),
           const SizedBox(height: 24),
         ],
@@ -558,62 +316,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // --- 3. Analysis Instructions Card ---
-  Widget _buildInstructionsCard() {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppTheme.surface,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppTheme.border),
-      ),
-      child: _isLoadingStrategy
-          ? const Center(child: Padding(padding: EdgeInsets.all(8.0), child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.textSecondary)))
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Active session-specific trading guidelines with audit trail and rollback capabilities.',
-                  style: TextStyle(fontSize: 11, color: AppTheme.textSecondary, height: 1.3),
-                ),
-                const SizedBox(height: 12),
-                _buildInstructionRow('Asian', _strategyConfig?.asian),
-                const Divider(height: 14, color: AppTheme.borderSubtle),
-                _buildInstructionRow('London', _strategyConfig?.london),
-                const Divider(height: 14, color: AppTheme.borderSubtle),
-                _buildInstructionRow('New York', _strategyConfig?.newYork),
-              ],
-            ),
-    );
-  }
-
-  Widget _buildInstructionRow(String sessionTitle, SessionConfigItem? item) {
-    final vNum = item?.version ?? 1;
-    final text = item?.instructions ?? 'No active rules defined';
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('$sessionTitle Session Rules', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppTheme.textPrimary)),
-              const SizedBox(height: 2),
-              Text('Version $vNum', style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        TextButton(
-          onPressed: () => _showInstructionEditorModal(sessionTitle.toLowerCase().replaceAll(' ', '_'), text, vNum),
-          child: const Text('Edit / History', style: TextStyle(fontSize: 12, color: AppTheme.accent)),
-        ),
-      ],
-    );
-  }
-
-  // --- 4. Notification Preferences Card ---
+  // --- 3. Notification Preferences Card ---
   Widget _buildNotificationPreferencesCard() {
     return Container(
       padding: const EdgeInsets.all(14),

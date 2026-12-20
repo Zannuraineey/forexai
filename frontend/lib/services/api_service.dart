@@ -4,14 +4,12 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../models/session_state.dart';
-import '../models/strategy_instruction.dart';
-import '../models/ai_analysis.dart';
-import '../models/backtest_result.dart';
 import '../models/candle_model.dart';
 import '../models/market_item.dart';
 import '../models/market_context_model.dart';
 import '../models/news_intelligence.dart';
 import '../models/macro_ai_config.dart';
+import '../models/daily_profile.dart';
 
 class _CacheEntry {
   final dynamic data;
@@ -67,17 +65,15 @@ class ApiService {
     return await future;
   }
 
-  /// Internal resilient GET wrapper that automatically falls back across candidates
+  /// Internal resilient GET wrapper
   static Future<http.Response> _get(
     String path, {
     Duration timeout = const Duration(seconds: 15),
   }) async {
-    // 1. Try current baseUrl
     try {
       final res = await http.get(Uri.parse('$baseUrl$path')).timeout(timeout);
       return res;
     } catch (_) {
-      // 2. Try candidate fallback URLs
       for (final candidate in candidateUrls) {
         if (candidate == baseUrl) continue;
         try {
@@ -85,7 +81,7 @@ class ApiService {
               .get(Uri.parse('$candidate$path'))
               .timeout(const Duration(seconds: 4));
           if (res.statusCode == 200 || res.statusCode == 404) {
-            baseUrl = candidate; // auto-switch to active responsive bridge
+            baseUrl = candidate;
             return res;
           }
         } catch (_) {}
@@ -121,264 +117,25 @@ class ApiService {
     }
   }
 
-  /// Internal resilient PUT wrapper
-  static Future<http.Response> _put(
-    String path, {
-    Map<String, String>? headers,
-    Object? body,
-    Duration timeout = const Duration(seconds: 20),
-  }) async {
-    try {
-      final res = await http
-          .put(Uri.parse('$baseUrl$path'), headers: headers, body: body)
-          .timeout(timeout);
-      return res;
-    } catch (_) {
-      for (final candidate in candidateUrls) {
-        if (candidate == baseUrl) continue;
-        try {
-          final res = await http
-              .put(Uri.parse('$candidate$path'), headers: headers, body: body)
-              .timeout(const Duration(seconds: 3));
-          baseUrl = candidate;
-          return res;
-        } catch (_) {}
-      }
-      rethrow;
-    }
-  }
 
-  // 1. Session APIs
+
+  // ─── 1. Session ───────────────────────────────────────────────────────────
   static Future<CurrentSessionState> getCurrentSession({
     bool forceRefresh = false,
   }) async {
-    return _dedupedGet<CurrentSessionState>(
-      '/api/v1/sessions/current',
-      (json) => CurrentSessionState.fromJson(json),
-      ttl: const Duration(seconds: 30),
-      forceRefresh: forceRefresh,
-    );
-  }
-
-  static Future<CurrentSessionState> getSessionLevels(String symbol) async {
-    final response = await _get('/api/v1/sessions/levels/$symbol');
-    if (response.statusCode == 200) {
-      return CurrentSessionState.fromJson(jsonDecode(response.body));
-    }
-    throw Exception('Failed to fetch session levels: ${response.statusCode}');
-  }
-
-  // 2. Strategy Instruction APIs
-  static Future<StrategySessionsConfig> getStrategySessions({
-    bool forceRefresh = false,
-  }) async {
-    return _dedupedGet<StrategySessionsConfig>(
-      '/api/v1/strategy/sessions',
-      (json) => StrategySessionsConfig.fromJson(json),
-      ttl: const Duration(seconds: 30),
-      forceRefresh: forceRefresh,
-    );
-  }
-
-  static Future<Map<String, dynamic>> updateSessionStrategy({
-    required String sessionName,
-    required String instructions,
-    String? changeSummary,
-  }) async {
-    final response = await _put(
-      '/api/v1/strategy/sessions/$sessionName',
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'instructions': instructions,
-        'change_summary': changeSummary ?? 'Updated via Flutter mobile client',
-      }),
-    );
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body);
-    }
-    throw Exception('Failed to update strategy: ${response.statusCode}');
-  }
-
-  static Future<List<InstructionVersionItem>> getSessionHistory(
-    String sessionName,
-  ) async {
-    final response = await _get(
-      '/api/v1/strategy/sessions/$sessionName/history',
-    );
-    if (response.statusCode == 200) {
-      final list = jsonDecode(response.body) as List<dynamic>;
-      return list.map((e) => InstructionVersionItem.fromJson(e)).toList();
-    }
-    throw Exception('Failed to fetch history: ${response.statusCode}');
-  }
-
-  static Future<Map<String, dynamic>> rollbackSessionStrategy({
-    required String sessionName,
-    required int targetVersion,
-    String? reason,
-  }) async {
-    final response = await _post(
-      '/api/v1/strategy/sessions/$sessionName/rollback',
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'target_version': targetVersion,
-        'reason': reason ?? 'Rollback via Flutter mobile client',
-      }),
-    );
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body);
-    }
-    throw Exception('Failed to rollback strategy: ${response.statusCode}');
-  }
-
-  // 3. AI Analysis APIs
-  static Future<AIAnalysisRecord> evaluateMarket({
-    required String symbol,
-    String timeframe = '15m',
-    String? sessionName,
-    String? customInstructions,
-  }) async {
-    final response = await _post(
-      '/api/v1/analysis/evaluate',
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'symbol': symbol,
-        'timeframe': timeframe,
-        'session_name': sessionName,
-        'custom_instructions': customInstructions,
-      }),
-    );
-    if (response.statusCode == 200) {
-      return AIAnalysisRecord.fromJson(jsonDecode(response.body));
-    }
-    throw Exception('Failed to evaluate AI market analysis: ${response.body}');
-  }
-
-  static Future<bool> reportTradeLifecycleEvent({
-    required String symbol,
-    required String eventType,
-    required double price,
-    String timeframe = '15m',
-    String? action,
-    String? details,
-    int? analysisId,
-  }) async {
     try {
-      final response = await _post(
-        '/api/v1/analysis/lifecycle-event',
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'symbol': symbol,
-          'event_type': eventType,
-          'price': price,
-          'timeframe': timeframe,
-          'action': action,
-          'details': details,
-          'analysis_id': analysisId,
-        }),
+      return await _dedupedGet<CurrentSessionState>(
+        '/api/v1/sessions/current',
+        (json) => CurrentSessionState.fromJson(json),
+        ttl: const Duration(seconds: 30),
+        forceRefresh: forceRefresh,
       );
-      return response.statusCode == 200;
     } catch (_) {
-      return false;
+      return CurrentSessionState.now();
     }
   }
 
-  static Future<Map<String, dynamic>> getUtBotAnalysis(
-    String symbol, {
-    String timeframe = '15m',
-    double? sensitivity,
-    int atrPeriod = 10,
-  }) async {
-    var url =
-        '/api/v1/analysis/ut-bot/$symbol?timeframe=$timeframe&atr_period=$atrPeriod';
-    if (sensitivity != null) {
-      url += '&sensitivity=$sensitivity';
-    }
-    final response = await _get(url);
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
-    }
-    throw Exception('Failed to fetch UT Bot analysis: ${response.statusCode}');
-  }
-
-  // 3b. MSNR & Alchemist Playbook APIs
-  static Future<Map<String, dynamic>> getMsnrAnalysis(
-    String symbol, {
-    String timeframe = '15m',
-    int limit = 60,
-  }) async {
-    final url = '/api/v1/msnr/analysis?symbol=$symbol&timeframe=$timeframe&limit=$limit';
-    final response = await _get(url);
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
-    }
-    throw Exception('Failed to fetch MSNR analysis: ${response.statusCode}');
-  }
-
-  static Future<List<dynamic>> getMsnrZones(
-    String symbol, {
-    String timeframe = '15m',
-    int limit = 60,
-  }) async {
-    final url = '/api/v1/msnr/zones?symbol=$symbol&timeframe=$timeframe&limit=$limit';
-    final response = await _get(url);
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body) as List<dynamic>;
-    }
-    throw Exception('Failed to fetch MSNR zones: ${response.statusCode}');
-  }
-
-  static Future<List<AIAnalysisRecord>> getAnalysisHistory({
-    String? symbol,
-    String? timeframe,
-    String? sessionName,
-    int limit = 50,
-  }) async {
-    var url = '/api/v1/analysis/history?limit=$limit';
-    if (symbol != null && symbol.isNotEmpty) url += '&symbol=$symbol';
-    if (timeframe != null && timeframe.isNotEmpty) {
-      url += '&timeframe=$timeframe';
-    }
-    if (sessionName != null && sessionName.isNotEmpty) {
-      url += '&session_name=$sessionName';
-    }
-
-    final response = await _get(url);
-    if (response.statusCode == 200) {
-      final list = jsonDecode(response.body) as List<dynamic>;
-      return list.map((e) => AIAnalysisRecord.fromJson(e)).toList();
-    }
-    throw Exception('Failed to fetch analysis history: ${response.statusCode}');
-  }
-
-  // 4. Backtest APIs
-  static Future<BacktestResultModel> runBacktest({
-    required String symbol,
-    required String timeframe,
-    required String sessionName,
-    String? customInstructions,
-    required DateTime startDate,
-    required DateTime endDate,
-  }) async {
-    final response = await _post(
-      '/api/v1/analysis/backtest',
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'symbol': symbol,
-        'timeframe': timeframe,
-        'session_name': sessionName,
-        'custom_instructions': customInstructions,
-        'start_date': startDate.toUtc().toIso8601String(),
-        'end_date': endDate.toUtc().toIso8601String(),
-      }),
-    );
-    if (response.statusCode == 200) {
-      return BacktestResultModel.fromJson(jsonDecode(response.body));
-    }
-    throw Exception('Failed to run backtest: ${response.body}');
-  }
-
-  // 5. Device & Notification APIs
+  // ─── 2. Notifications ─────────────────────────────────────────────────────
   static Future<void> registerDevice({
     required String fcmToken,
     required String platform,
@@ -405,24 +162,8 @@ class ApiService {
     throw Exception('Failed to get notifications');
   }
 
-  static Future<Map<String, dynamic>> getScannerStatus() async {
-    final response = await _get('/api/v1/analysis/scanner/status');
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body);
-    }
-    throw Exception('Failed to get scanner status');
-  }
-
-  static Future<Map<String, dynamic>> triggerScannerRun() async {
-    final response = await _post('/api/v1/analysis/scanner/run-once');
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body);
-    }
-    throw Exception('Failed to trigger scanner run');
-  }
-
   static Future<Map<String, dynamic>?> testNotificationDispatch({
-    String symbol = 'EURUSD',
+    String symbol = 'XAUUSD',
     String timeframe = '15m',
   }) async {
     final response = await _post(
@@ -434,12 +175,10 @@ class ApiService {
       }
       return null;
     }
-    throw Exception(
-      'Failed to dispatch test notification: ${response.statusCode}',
-    );
+    throw Exception('Failed to dispatch test notification: ${response.statusCode}');
   }
 
-  // 6. Instrument Catalog & Management APIs
+  // ─── 3. Instrument Catalog & Watchlist ────────────────────────────────────
   static Future<Map<String, dynamic>> getInstrumentCatalog([
     String? category,
   ]) async {
@@ -449,9 +188,7 @@ class ApiService {
     if (response.statusCode == 200) {
       return jsonDecode(response.body);
     }
-    throw Exception(
-      'Failed to fetch instrument catalog: ${response.statusCode}',
-    );
+    throw Exception('Failed to fetch instrument catalog: ${response.statusCode}');
   }
 
   static Future<Map<String, dynamic>> toggleInstrument(String symbol) async {
@@ -469,33 +206,23 @@ class ApiService {
     try {
       return await _dedupedGet<List<String>>(
         '/api/v1/instruments?active_only=true',
-        (json) =>
-            (json as List<dynamic>).map((e) => e['symbol'].toString()).toList(),
+        (json) => (json as List<dynamic>).map((e) => e['symbol'].toString()).toList(),
         ttl: const Duration(seconds: 30),
         forceRefresh: forceRefresh,
       );
     } catch (_) {
-      return [
-        'XAUUSD',
-        'EURUSD',
-        'GBPUSD',
-        'USDJPY',
-        'AUDUSD',
-        'USDCHF',
-        'USDCAD',
-        'XAGUSD',
-      ];
+      // Default watchlist fallback
+      return ['XAUUSD', 'XAGUSD'];
     }
   }
 
-  // 7. Watchlist & Candlestick APIs
+  // ─── 4. Candles & Watchlist ───────────────────────────────────────────────
   static Future<List<MarketItem>> getWatchlistSummary({
     bool forceRefresh = false,
   }) async {
     return _dedupedGet<List<MarketItem>>(
       '/api/v1/candles/summary/watchlist',
-      (json) =>
-          (json as List<dynamic>).map((e) => MarketItem.fromJson(e)).toList(),
+      (json) => (json as List<dynamic>).map((e) => MarketItem.fromJson(e)).toList(),
       ttl: const Duration(seconds: 2),
       forceRefresh: forceRefresh,
     );
@@ -529,7 +256,35 @@ class ApiService {
     );
   }
 
-  // 8. News Intelligence & DXY APIs
+  // ─── 5. Daily Session Profiles (Asia / London / New York) ─────────────────
+  static Future<DailyProfile> getDailyProfile(
+    String symbol, {
+    String timeframe = '15m',
+    bool forceRefresh = false,
+  }) async {
+    return _dedupedGet<DailyProfile>(
+      '/api/v1/profiles/daily/${symbol.toUpperCase()}?timeframe=$timeframe',
+      (json) => DailyProfile.fromJson(json as Map<String, dynamic>),
+      ttl: const Duration(seconds: 15),
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  static Future<List<DailyProfile>> getWatchlistDailyProfiles({
+    String timeframe = '15m',
+    bool forceRefresh = false,
+  }) async {
+    return _dedupedGet<List<DailyProfile>>(
+      '/api/v1/profiles/daily?timeframe=$timeframe',
+      (json) => (json as List<dynamic>)
+          .map((e) => DailyProfile.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      ttl: const Duration(seconds: 15),
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  // ─── 6. News Intelligence & DXY ───────────────────────────────────────────
   static Future<List<EconomicEventModel>> getEconomicEvents({
     String? currency,
     String? impact,
@@ -615,7 +370,7 @@ class ApiService {
     String? aiModel,
   }) async {
     final bodyMap = <String, dynamic>{
-      'user_pairs': userPairs ?? ['EURUSD', 'GBPUSD', 'USDJPY', 'XAUUSD', 'BTCUSD'],
+      'user_pairs': userPairs ?? ['XAUUSD', 'XAGUSD'],
     };
     if (eventId != null) bodyMap['event_id'] = eventId;
     if (customNotes != null) bodyMap['custom_notes'] = customNotes;
@@ -642,7 +397,7 @@ class ApiService {
   }) async {
     final bodyMap = <String, dynamic>{
       'query': query,
-      'user_pairs': userPairs ?? ['EURUSD', 'GBPUSD', 'USDJPY', 'XAUUSD', 'BTCUSD'],
+      'user_pairs': userPairs ?? ['XAUUSD', 'XAGUSD'],
     };
     if (customApiKey != null) bodyMap['custom_api_key'] = customApiKey;
     if (aiModel != null) bodyMap['ai_model'] = aiModel;
@@ -658,9 +413,7 @@ class ApiService {
     throw Exception('Failed to query AI macro analyst: ${response.statusCode}');
   }
 
-  // -------------------------------------------------------------
-  // AI Macro Reasoning Provider Configuration (Settings)
-  // -------------------------------------------------------------
+  // ─── 7. AI Macro Reasoning Provider Configuration (Settings) ─────────────
   static Future<List<SupportedProvider>> getMacroAiProviders() async {
     final response = await _get('/api/v1/macro-ai/providers');
     if (response.statusCode == 200) {
@@ -755,27 +508,5 @@ class ApiService {
     if (response.statusCode != 200) {
       throw Exception('Failed to remove AI credentials: ${response.statusCode}');
     }
-  }
-
-  static Future<Map<String, dynamic>> getSmtDivergence(String symbol, {String timeframe = '15m'}) async {
-    final response = await http.get(
-      Uri.parse('$baseUrl/api/v1/smt/divergence?symbol=$symbol&timeframe=$timeframe'),
-      headers: {'Accept': 'application/json'},
-    );
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
-    }
-    throw Exception('Failed to fetch SMT divergence: ${response.statusCode}');
-  }
-
-  static Future<List<dynamic>> getSmtMatrix({String timeframe = '15m'}) async {
-    final response = await http.get(
-      Uri.parse('$baseUrl/api/v1/smt/matrix?timeframe=$timeframe'),
-      headers: {'Accept': 'application/json'},
-    );
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body) as List<dynamic>;
-    }
-    throw Exception('Failed to fetch SMT matrix: ${response.statusCode}');
   }
 }

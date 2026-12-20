@@ -357,8 +357,10 @@ class _NewsScreenState extends State<NewsScreen> {
                   _buildScenarioBar(),
                   const SizedBox(height: 10),
 
-                  // 2. DXY Dollar Benchmark Card (Hidden - DXY is evaluated only inside specific event/news analyses)
-                  // if (_dxyMetrics != null) _buildDxyTerminalCard(_dxyMetrics!),
+                  if (_dxyMetrics != null) ...[
+                    _buildDxyTerminalCard(_dxyMetrics!),
+                    const SizedBox(height: 10),
+                  ],
 
                   // 3. Tab Stream Selector (Calendar vs News Wire)
                   _buildStreamSelectorTabs(),

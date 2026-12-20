@@ -22,12 +22,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   List<String> _instruments = [
     'XAUUSD',
     'XAGUSD',
-    'EURUSD',
-    'GBPUSD',
-    'USDJPY',
-    'AUDUSD',
-    'USDCHF',
-    'USDCAD',
   ];
 
   @override
@@ -419,17 +413,13 @@ class _CatalogBottomSheetState extends State<_CatalogBottomSheet> {
 
   final List<Map<String, String>> _categories = [
     {'id': 'all', 'label': 'All Pairs'},
-    {'id': 'volatility', 'label': 'Volatility (15)'},
-    {'id': 'crash_boom', 'label': 'Crash & Boom (14)'},
-    {'id': 'jump_step', 'label': 'Jump & Step (6)'},
-    {'id': 'dex', 'label': 'DEX Indices (6)'},
-    {'id': 'baskets', 'label': 'Baskets (5)'},
-    {'id': 'range_break', 'label': 'Range Break'},
-    {'id': 'daily_reset', 'label': 'Daily Indices'},
-    {'id': 'indices', 'label': 'Stock Indices (12)'},
-    {'id': 'metals', 'label': 'Metals'},
-    {'id': 'major_pairs', 'label': 'Forex Majors'},
-    {'id': 'crypto', 'label': 'Crypto'},
+    {'id': 'metals', 'label': 'Metals (4)'},
+    {'id': 'major_pairs', 'label': 'Forex Majors (9)'},
+    {'id': 'volatility', 'label': 'Volatility 2s (5)'},
+    {'id': 'volatility_1s', 'label': 'Volatility 1s (10)'},
+    {'id': 'jump', 'label': 'Jump (5)'},
+    {'id': 'step', 'label': 'Step (5)'},
+    {'id': 'crypto', 'label': 'Crypto (2)'},
   ];
 
   @override
@@ -468,7 +458,37 @@ class _CatalogBottomSheetState extends State<_CatalogBottomSheet> {
   List<dynamic> get _filteredItems {
     if (_selectedCategory == 'all') return _items;
     return _items.where((i) {
-      return i['market'] == _selectedCategory || i['submarket'] == _selectedCategory;
+      final market = (i['market'] ?? '').toString();
+      final submarket = (i['submarket'] ?? '').toString();
+      final sym = (i['symbol'] ?? '').toString().toUpperCase();
+
+      if (_selectedCategory == 'metals') {
+        return submarket == 'metals' || sym.startsWith('XAU') || sym.startsWith('XAG') || sym.startsWith('XPT') || sym.startsWith('XPD');
+      }
+      if (_selectedCategory == 'major_pairs') {
+        return submarket == 'major_pairs' || (market == 'forex' && !sym.startsWith('X'));
+      }
+      if (_selectedCategory == 'volatility') {
+        // Volatility 2-second ticks: R_10, R_25, R_50, R_75, R_100
+        return (submarket == 'volatility' && !sym.startsWith('1HZ')) || (sym.startsWith('R_') && !sym.contains('HZ'));
+      }
+      if (_selectedCategory == 'volatility_1s') {
+        // Volatility 1-second ticks: 1HZ10V, 1HZ25V, etc.
+        return submarket == 'volatility_1s' || sym.startsWith('1HZ');
+      }
+      if (_selectedCategory == 'jump') {
+        // Jump indices: JD10, JD25, JD50, JD75, JD100
+        return submarket == 'jump' || (submarket == 'jump_step' && sym.startsWith('JD')) || sym.startsWith('JD');
+      }
+      if (_selectedCategory == 'step') {
+        // Step Indices (5): STPRNG, STPRNG2, STPRNG3, STPRNG4, STPRNG5
+        const stepSymbols = {'STPRNG', 'STPRNG2', 'STPRNG3', 'STPRNG4', 'STPRNG5'};
+        return submarket == 'step' || stepSymbols.contains(sym);
+      }
+      if (_selectedCategory == 'crypto') {
+        return market == 'cryptocurrency' || submarket == 'crypto' || sym.startsWith('BTC') || sym.startsWith('ETH');
+      }
+      return market == _selectedCategory || submarket == _selectedCategory;
     }).toList();
   }
 

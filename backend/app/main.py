@@ -7,8 +7,8 @@ from app.core.logging import logger
 from app.core.database import init_db
 from app.api import api_router
 from app.services.market_data import get_market_data_provider, IngestionWorker
-from app.services.ai import get_session_scanner
 from app.services.notifications import get_economic_event_worker
+from app.services.daily_profile.profile_monitor_worker import get_daily_profile_worker
 
 ingestion_worker: IngestionWorker | None = None
 
@@ -21,37 +21,36 @@ async def lifespan(app: FastAPI):
     logger.info(f"Starting {settings.PROJECT_NAME} in [{settings.ENVIRONMENT}] mode...")
     await init_db()
 
-    # In non-test environments or when explicitly requested, launch continuous ingestion supervisor & session scanner
     if settings.ENVIRONMENT != "test":
         provider = get_market_data_provider(settings.DEFAULT_PROVIDER)
         global ingestion_worker
         ingestion_worker = IngestionWorker(provider=provider)
         await ingestion_worker.start()
 
-        # Launch automated 24/7 background session scanner
-        scanner = get_session_scanner()
-        await scanner.start()
-
         # Launch automated economic news & pre-release event notification worker
         event_worker = get_economic_event_worker()
         await event_worker.start()
+
+        # Monitor Asia / London / NY daily profiles for watchlist signals
+        profile_worker = get_daily_profile_worker()
+        await profile_worker.start()
 
     yield
 
     # Shutdown
     logger.info("Initiating graceful shutdown...")
+    profile_worker = get_daily_profile_worker()
+    await profile_worker.stop()
     event_worker = get_economic_event_worker()
     await event_worker.stop()
-    scanner = get_session_scanner()
-    await scanner.stop()
     if ingestion_worker:
         await ingestion_worker.stop()
     logger.info("Shutdown completed.")
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    description="Forex AI Market Analysis Platform - Resilient Ingestion & Analysis Engine",
-    version="1.0.0",
+    description="Forex AI Market Analysis Platform - Resilient Ingestion Engine",
+    version="2.0.0",
     lifespan=lifespan
 )
 

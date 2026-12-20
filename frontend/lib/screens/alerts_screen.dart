@@ -24,62 +24,37 @@ class MarketAlertItem {
     this.isTriggered = false,
   });
 
-  factory MarketAlertItem.fromAnalysis(dynamic item) {
-    // If it's an AIAnalysisRecord or JSON map
-    DateTime time;
-    if (item.timestamp is DateTime) {
-      time = item.timestamp;
-    } else {
-      time = DateTime.tryParse(item.timestamp.toString()) ?? DateTime.now();
-    }
-
-    String stateStr = item.state.toString().toUpperCase().replaceAll('ANALYSISSTATEENUM.', '').replaceAll('_', ' ');
-    String msg = item.summary.toString();
-    if (msg.isEmpty || msg == 'null') {
-      if (stateStr.contains('VALID')) {
-        msg = 'Valid setup confirmed under session rules';
-      } else if (stateStr.contains('POTENTIAL')) {
-        msg = 'Potential setup detected';
-      } else if (stateStr.contains('INVALID')) {
-        msg = 'Condition invalidated';
-      } else if (stateStr.contains('WATCH')) {
-        msg = 'Watch condition flagged';
-      } else {
-        msg = 'Routine evaluation completed';
-      }
-    }
-
-    return MarketAlertItem(
-      id: item.id is int ? item.id : 0,
-      timestamp: time,
-      symbol: item.symbol.toString().toUpperCase(),
-      session: item.sessionName.toString().isEmpty
-          ? 'London'
-          : '${item.sessionName[0].toUpperCase()}${item.sessionName.substring(1)}',
-      state: stateStr,
-      message: msg,
-      isTriggered: stateStr.contains('VALID') || stateStr.contains('POTENTIAL'),
-    );
-  }
-
   factory MarketAlertItem.fromNotification(Map<String, dynamic> json) {
     DateTime time = DateTime.tryParse(json['created_at']?.toString() ?? '') ?? DateTime.now();
     final payload = (json['payload'] as Map<String, dynamic>?) ?? {};
+    final tradeSetup = (payload['trade_setup'] as Map<String, dynamic>?) ?? {};
     final rawSym = (payload['symbol'] ?? json['symbol'] ?? '').toString().trim().toUpperCase();
     final titleStr = (json['title'] ?? '').toString().trim().toUpperCase();
     final sym = rawSym.isNotEmpty
         ? rawSym
         : (titleStr.isNotEmpty && titleStr.length <= 10 ? titleStr : 'MARKET');
-    final sess = (payload['session'] ?? 'Session').toString();
-    final state = (payload['state'] ?? 'ALERT').toString().toUpperCase().replaceAll('_', ' ');
+    final sess = (payload['current_session'] ??
+            tradeSetup['current_session'] ??
+            payload['session'] ??
+            'Session')
+        .toString();
+    final profileType = (tradeSetup['profile_type'] ?? payload['profile_type'] ?? '').toString();
+    final action = (tradeSetup['action'] ?? '').toString().toUpperCase();
+    final rawState = (payload['state'] ?? 'ALERT').toString().toUpperCase().replaceAll('_', ' ');
+    final state = action.isNotEmpty
+        ? '$action${profileType.isNotEmpty ? ' · ${profileType.replaceAll('_', ' ')}' : ''}'
+        : rawState;
+    final message = json['body']?.toString() ??
+        json['title']?.toString() ??
+        'Daily profile signal triggered';
 
     return MarketAlertItem(
       id: json['id'] is int ? json['id'] : 0,
       timestamp: time,
       symbol: sym,
-      session: sess.isEmpty ? 'Active' : '${sess[0].toUpperCase()}${sess.substring(1)}',
+      session: sess.isEmpty ? 'Active' : sess,
       state: state,
-      message: json['body']?.toString() ?? 'Strategy rule triggered',
+      message: message,
       isTriggered: true,
     );
   }
@@ -89,9 +64,9 @@ class AlertsScreen extends StatefulWidget {
   final Function(String symbol)? onSelectSymbol;
 
   const AlertsScreen({
-    Key? key,
+    super.key,
     this.onSelectSymbol,
-  }) : super(key: key);
+  });
 
   @override
   State<AlertsScreen> createState() => _AlertsScreenState();
@@ -126,14 +101,6 @@ class _AlertsScreenState extends State<AlertsScreen> {
           if (n is Map<String, dynamic>) {
             collected.add(MarketAlertItem.fromNotification(n));
           }
-        }
-      } catch (_) {}
-
-      // 2. Fetch analysis history for alerts
-      try {
-        final analysisList = await ApiService.getAnalysisHistory(limit: 50);
-        for (var a in analysisList) {
-          collected.add(MarketAlertItem.fromAnalysis(a));
         }
       } catch (_) {}
 
@@ -271,7 +238,7 @@ class _AlertsScreenState extends State<AlertsScreen> {
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
         itemCount: items.length,
-        separatorBuilder: (_, __) => const Divider(
+        separatorBuilder: (context, index) => const Divider(
           height: 1,
           thickness: 1,
           color: AppTheme.borderSubtle,

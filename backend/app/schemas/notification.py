@@ -18,14 +18,9 @@ class DeviceRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 class NotificationRuleConfig(BaseModel):
-    notify_on_valid_setup: bool = True
-    notify_on_potential_setup: bool = False
-    notify_on_watch: bool = False
-    notify_on_invalidation: bool = False
-    notify_on_ut_bot: bool = True
-    ut_bot_pairs: List[str] = ["R_75"]
+    notify_on_signal: bool = True
     cooldown_minutes: int = 15
-    symbols_whitelist: List[str] = []
+    symbols_whitelist: List[str] = ["XAUUSD", "XAGUSD"]
 
 class NotificationRead(BaseModel):
     id: int
