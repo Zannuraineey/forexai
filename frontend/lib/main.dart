@@ -131,7 +131,8 @@ Future<void> _initFCM() async {
       final eventType = message.data['event_type']?.toString() ?? '';
 
       final isEconomicEvent = type == 'ECONOMIC_EVENT_UPCOMING' || type == 'ECONOMIC_EVENT_DAILY_BRIEFING';
-      final isTradeSetup = type == 'TRADE_SETUP_ALERT';
+      final isTradeSetup = type == 'TRADE_SETUP_ALERT' || type == 'DAILY_PROFILE_SIGNAL';
+      final isRbpAlert = type == 'RBP_KEY_LEVEL_REJECTED' || type == 'RBP_BO_FORMED';
       final isLifecycle = type == 'TRADE_LIFECYCLE_EVENT';
       final isHighEvent = message.data['impact'] == 'HIGH';
 
@@ -140,6 +141,8 @@ Future<void> _initFCM() async {
         accentColor = isHighEvent ? const Color(0xFFEF4444) : const Color(0xFF3B82F6);
       } else if (isTradeSetup) {
         accentColor = action.contains('SELL') ? const Color(0xFFEF4444) : const Color(0xFF10B981);
+      } else if (isRbpAlert) {
+        accentColor = type == 'RBP_BO_FORMED' ? const Color(0xFF10B981) : const Color(0xFFF59E0B);
       } else if (isLifecycle) {
         if (eventType.contains('TP') || eventType.contains('FILLED')) {
           accentColor = const Color(0xFF10B981);
@@ -230,8 +233,10 @@ Future<void> _initFCM() async {
                       ),
                       child: Text(
                         isTradeSetup
-                            ? 'TRADE TICKET'
-                            : (isLifecycle ? 'LIFECYCLE' : (isEconomicEvent ? 'MACRO' : 'LIVE')),
+                            ? 'DAILY PROFILE'
+                            : (isRbpAlert
+                                ? (type == 'RBP_BO_FORMED' ? 'RBP BO' : 'RBP REJECTED')
+                                : (isLifecycle ? 'LIFECYCLE' : (isEconomicEvent ? 'MACRO' : 'LIVE'))),
                         style: const TextStyle(
                           color: Color(0xFF94A3B8),
                           fontSize: 10,

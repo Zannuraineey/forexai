@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../theme/app_theme.dart';
@@ -150,6 +152,7 @@ class _DerivChartWidgetState extends State<DerivChartWidget> {
             padding: 0 !important;
             overflow: hidden !important;
             background: #0E131D !important;
+            touch-action: auto !important;
           }
           #tv_chart_container, .chart-container {
             height: 100vh !important;
@@ -206,7 +209,12 @@ class _DerivChartWidgetState extends State<DerivChartWidget> {
               ),
             ],
           ),
-          body: WebViewWidget(controller: _controller!),
+          body: WebViewWidget(
+            controller: _controller!,
+            gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+              Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+            },
+          ),
         ),
       ),
     );
@@ -337,7 +345,12 @@ class _DerivChartWidgetState extends State<DerivChartWidget> {
                   )
                 : Stack(
                     children: [
-                      WebViewWidget(controller: _controller!),
+                      WebViewWidget(
+                        controller: _controller!,
+                        gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+                          Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+                        },
+                      ),
                       if (_isLoading)
                         Container(
                           color: const Color(0xFF0E131D),

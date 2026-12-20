@@ -22,7 +22,8 @@ class TelegramNotifier:
         return bool(token and chat_id)
 
     @classmethod
-    async def send_message(cls, title: str, body: str) -> bool:
+    async def send_html(cls, html_text: str) -> bool:
+        """Sends a pre-formatted HTML message to all configured Telegram chat IDs."""
         token = (settings.TELEGRAM_BOT_TOKEN or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
         chat_ids_raw = (settings.TELEGRAM_CHAT_ID or os.environ.get("TELEGRAM_CHAT_ID", "")).strip()
         if not token or not chat_ids_raw:
@@ -30,7 +31,6 @@ class TelegramNotifier:
             return False
 
         chat_ids = [cid.strip() for cid in chat_ids_raw.split(",") if cid.strip()]
-        text = f"<b>{html.escape(title)}</b>\n{html.escape(body)}"
         url = f"https://api.telegram.org/bot{token}/sendMessage"
 
         sent_any = False
@@ -41,7 +41,7 @@ class TelegramNotifier:
                         url,
                         json={
                             "chat_id": cid,
-                            "text": text,
+                            "text": html_text,
                             "parse_mode": "HTML",
                             "disable_web_page_preview": True,
                         },
@@ -60,3 +60,8 @@ class TelegramNotifier:
             logger.warning("Failed to send Telegram notification: %s", e)
 
         return sent_any
+
+    @classmethod
+    async def send_message(cls, title: str, body: str) -> bool:
+        text = f"<b>{html.escape(title)}</b>\n{html.escape(body)}"
+        return await cls.send_html(text)

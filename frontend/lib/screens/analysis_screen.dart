@@ -405,9 +405,14 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
                   )
                 : Padding(
                     padding: const EdgeInsets.all(10),
-                    child: CustomPaint(
-                      size: const Size(double.infinity, 220),
-                      painter: _CandleChartPainter(candles: _candles),
+                    child: InteractiveViewer(
+                      minScale: 1.0,
+                      maxScale: 4.0,
+                      boundaryMargin: const EdgeInsets.all(20),
+                      child: CustomPaint(
+                        size: const Size(double.infinity, 220),
+                        painter: _CandleChartPainter(candles: _candles),
+                      ),
                     ),
                   ),
           ),

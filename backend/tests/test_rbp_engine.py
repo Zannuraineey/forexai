@@ -121,7 +121,7 @@ async def test_rbp_fcm_and_telegram_notifications(db_session):
     )
 
     with patch(
-        "app.services.notifications.telegram_service.TelegramNotifier.send_message",
+        "app.services.notifications.telegram_service.TelegramNotifier.send_html",
         new=AsyncMock(return_value=True),
     ) as mock_tg:
         # Stage 1: Key Level Rejected (DRD)

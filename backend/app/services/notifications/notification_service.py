@@ -208,52 +208,82 @@ class NotificationService:
             return getattr(obj, key, default)
 
         # Format Notification Content
-        if not title:
-            if trade_setup:
-                action = _ts_get(trade_setup, "action", "ALERT")
-                grade = _ts_get(trade_setup, "grade", "Grade A")
-                entry_p = _ts_get(trade_setup, "entry_price", "")
-                title = f"{action}: {symbol} ({grade})"
-                body = f"{action} @ {entry_p} | {summary}"
-                payload = {
-                    "type": "DAILY_PROFILE_SIGNAL",
-                    "symbol": symbol,
-                    "timeframe": timeframe,
-                    "state": state_str,
-                    "action": str(action),
-                    "entry_price": str(entry_p),
-                    "profile_type": str(_ts_get(trade_setup, "profile_type", "")),
-                    "current_session": str(_ts_get(trade_setup, "current_session", "")),
-                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                }
+        telegram_html: Optional[str] = None
+        if trade_setup:
+            action = str(_ts_get(trade_setup, "action", "ALERT")).upper()
+            grade = str(_ts_get(trade_setup, "grade", "Grade A"))
+            entry_p = _ts_get(trade_setup, "entry_price", "")
+            sl_p = _ts_get(trade_setup, "stop_loss", "")
+            tp1_p = _ts_get(trade_setup, "take_profit_1", "")
+            tp2_p = _ts_get(trade_setup, "take_profit_2", "")
+            rr = _ts_get(trade_setup, "risk_reward", "")
+            rule = str(_ts_get(trade_setup, "trigger_rule", ""))
+            session_lbl = str(_ts_get(trade_setup, "current_session", ""))
+            profile_type = str(_ts_get(trade_setup, "profile_type", ""))
+            icon = "📈" if action == "BUY" else "📉"
+
+            if not title:
+                title = f"{icon} {action} • {symbol} ({grade})"
             else:
-                title = f"SIGNAL: {symbol} ({timeframe})"
-                body = summary or f"Signal detected for {symbol} ({timeframe})"
-                payload = {
-                    "type": "MARKET_ALERT",
-                    "symbol": symbol,
-                    "timeframe": timeframe,
-                    "state": state_str,
-                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                }
-        else:
-            body = summary or title
+                title = f"{icon} {title}"
+
+            body = (
+                f"{timeframe.upper()} • {session_lbl or 'SESSION'} | "
+                f"Entry: {entry_p} | SL: {sl_p} | TP1: {tp1_p} | TP2: {tp2_p} ({rr}:1 R:R)\n"
+                f"{rule or summary}"
+            )
             payload = {
-                "type": "DAILY_PROFILE_SIGNAL" if trade_setup else "MARKET_ALERT",
+                "type": "DAILY_PROFILE_SIGNAL",
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "state": state_str,
+                "action": action,
+                "entry_price": str(entry_p),
+                "stop_loss": str(sl_p),
+                "tp1": str(tp1_p),
+                "tp2": str(tp2_p),
+                "risk_reward": str(rr),
+                "profile_type": profile_type,
+                "current_session": session_lbl,
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            }
+            import html as _html
+            telegram_html = (
+                f"{icon} <b>{_html.escape(action)} SIGNAL • {_html.escape(symbol)}</b> ({_html.escape(grade)})\n"
+                f"━━━━━━━━━━━━━━━\n"
+                f"<b>Session:</b> {_html.escape(session_lbl or 'LIVE')} ({_html.escape(timeframe.upper())})\n"
+                f"<b>Entry:</b> <code>{_html.escape(str(entry_p))}</code>\n"
+                f"<b>Stop Loss:</b> <code>{_html.escape(str(sl_p))}</code>\n"
+                f"<b>TP1:</b> <code>{_html.escape(str(tp1_p))}</code>\n"
+                f"<b>TP2:</b> <code>{_html.escape(str(tp2_p))}</code>  (<b>{_html.escape(str(rr))}:1 R:R</b>)\n"
+                f"<b>Confirmation:</b> {_html.escape(rule or summary)}\n"
+                f"<i>{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}</i>"
+            )
+        elif not title:
+            title = f"SIGNAL: {symbol} ({timeframe})"
+            body = summary or f"Signal detected for {symbol} ({timeframe})"
+            payload = {
+                "type": "MARKET_ALERT",
                 "symbol": symbol,
                 "timeframe": timeframe,
                 "state": state_str,
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             }
-            if trade_setup:
-                payload["action"] = str(_ts_get(trade_setup, "action", ""))
-                payload["profile_type"] = str(_ts_get(trade_setup, "profile_type", ""))
-                payload["current_session"] = str(_ts_get(trade_setup, "current_session", ""))
+        else:
+            body = summary or title
+            payload = {
+                "type": "MARKET_ALERT",
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "state": state_str,
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            }
 
         # 5. Dispatch to FCM via Firebase Admin SDK
         fb_app = _get_firebase_app()
         sent_count = 0
         if fb_app and devices:
+            is_sell = payload.get("action") == "SELL"
             android_config = messaging.AndroidConfig(
                 priority="high",
                 notification=messaging.AndroidNotification(
@@ -262,7 +292,7 @@ class NotificationService:
                     default_vibrate_timings=True,
                     channel_id="forex_ai_alerts",
                     icon="ic_stat_notification",
-                    color="#10B981",
+                    color="#EF4444" if is_sell else "#10B981",
                 ),
             )
             for dev in devices:
@@ -282,17 +312,28 @@ class NotificationService:
                 except Exception as e:
                     logger.warning(f"Failed to deliver FCM push to device {dev.id}: {e}")
 
-        status_val = "SENT" if (devices and sent_count > 0) else ("SENT_SIMULATED" if devices else "PENDING_NO_DEVICES")
+        # 6. Dispatch to Telegram if structured signal
+        tg_sent = False
+        if telegram_html:
+            from app.services.notifications.telegram_service import TelegramNotifier
+            tg_sent = await TelegramNotifier.send_html(telegram_html)
+            payload["telegram_sent"] = tg_sent
+
+        status_val = (
+            "SENT"
+            if ((devices and sent_count > 0) or tg_sent)
+            else ("SENT_SIMULATED" if devices else "PENDING_NO_DEVICES")
+        )
         now = datetime.now(timezone.utc)
 
         notification_record = Notification(
             analysis_id=alert_id if isinstance(alert_id, int) else None,
             user_id=user_id,
-            channel="fcm",
+            channel="fcm+telegram" if tg_sent else "fcm",
             title=title,
             body=body,
             payload=payload,
-            sent_at=now if devices else None,
+            sent_at=now if (devices or tg_sent) else None,
             status=status_val,
             created_at=now,
         )
@@ -661,22 +702,43 @@ class NotificationService:
         }
         var_desc = variant_names.get(var_upper, var_upper)
 
+        import html as _html
+        time_str = now.strftime("%Y-%m-%d %H:%M UTC")
         if stage == "KEY_LEVEL_REJECTED":
             opts = " or ".join(ltf_bo_options or []) or "LTF BO"
-            title = f"🔔 RBP KEY LEVEL REJECTED: {sym} [{var_upper}]"
+            title = f"🔔 RBP KEY LEVEL REJECTED • {sym} [{var_upper}]"
             body = (
-                f"{var_upper} ({var_desc}) rejected {key_level_type} @ {key_level_price:.4f} "
-                f"({direction}). Monitoring for {opts}."
+                f"{var_upper} ({var_desc}) rejected {key_level_type} @ {key_level_price:.4f} ({direction}).\n"
+                f"Next: Monitoring for {opts}."
+            )
+            tg_html = (
+                f"🔔 <b>RBP KEY LEVEL REJECTED • {_html.escape(sym)}</b>\n"
+                f"━━━━━━━━━━━━━━━\n"
+                f"<b>Model:</b> <code>{_html.escape(var_upper)}</code> ({_html.escape(var_desc)})\n"
+                f"<b>Bias:</b> {_html.escape(direction)}\n"
+                f"<b>Key Level:</b> {_html.escape(key_level_type)} @ <code>{key_level_price:.4f}</code>\n"
+                f"<b>Watching For:</b> {_html.escape(opts)}\n"
+                f"<i>{time_str}</i>"
             )
             event_type = "RBP_KEY_LEVEL_REJECTED"
         else:
             bo_tf = bo_timeframe or "BO"
             bo_lvl_str = f" @ {bo_level:.4f}" if bo_level is not None else ""
             action = "BUY" if direction.upper() == "BULLISH" else "SELL"
-            title = f"🚀 RBP BO FORMED [{var_upper} • {bo_tf}]: {sym} ({action})"
+            title = f"🚀 RBP BO FORMED • {sym} [{var_upper} • {bo_tf}] ({action})"
             body = (
                 f"Reminder: {var_upper} ({var_desc}) formed {bo_tf}{bo_lvl_str} "
-                f"after rejecting {key_level_type} ({key_level_price:.4f}). Watching for Pullback."
+                f"after rejecting {key_level_type} ({key_level_price:.4f}).\n"
+                f"Next: Watch for Pullback."
+            )
+            tg_html = (
+                f"🚀 <b>RBP BO FORMED • {_html.escape(sym)} ({_html.escape(action)})</b>\n"
+                f"━━━━━━━━━━━━━━━\n"
+                f"<b>Reminder Model:</b> <code>{_html.escape(var_upper)}</code> ({_html.escape(var_desc)})\n"
+                f"<b>Breakout:</b> <code>{_html.escape(bo_tf)}</code>{_html.escape(bo_lvl_str)}\n"
+                f"<b>Rejected Level:</b> {_html.escape(key_level_type)} @ <code>{key_level_price:.4f}</code>\n"
+                f"<b>Next Step:</b> Watch for Pullback\n"
+                f"<i>{time_str}</i>"
             )
             event_type = "RBP_BO_FORMED"
 
@@ -748,7 +810,7 @@ class NotificationService:
                     logger.warning("Failed to deliver RBP FCM push to device %s: %s", dev.id, e)
 
         # 2. Dispatch Telegram Bot Alert
-        tg_sent = await TelegramNotifier.send_message(title=title, body=body)
+        tg_sent = await TelegramNotifier.send_html(tg_html)
         payload["telegram_sent"] = tg_sent
 
         status_val = (
