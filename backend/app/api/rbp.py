@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -96,6 +97,8 @@ async def toggle_rbp_instrument(
         inst.rbp_active = not inst.rbp_active
         await db.commit()
         await db.refresh(inst)
+        if inst.rbp_active:
+            asyncio.create_task(get_rbp_worker().scan_once())
         return {"symbol": inst.symbol, "rbp_active": inst.rbp_active, "is_active": inst.rbp_active}
 
     info = CATALOG_BY_SYMBOL.get(sym)
@@ -113,6 +116,7 @@ async def toggle_rbp_instrument(
     db.add(inst)
     await db.commit()
     await db.refresh(inst)
+    asyncio.create_task(get_rbp_worker().scan_once())
     return {"symbol": inst.symbol, "rbp_active": inst.rbp_active, "is_active": inst.rbp_active}
 
 

@@ -306,7 +306,7 @@ class ApiService {
         ? '/api/v1/news/events'
         : '/api/v1/news/events?${queryParams.join('&')}';
 
-    final response = await _get(path);
+    final response = await _get(path, timeout: const Duration(seconds: 30));
     if (response.statusCode == 200) {
       final list = jsonDecode(response.body) as List<dynamic>;
       return list.map((e) => EconomicEventModel.fromJson(e)).toList();
@@ -330,7 +330,7 @@ class ApiService {
         ? '/api/v1/news/breaking'
         : '/api/v1/news/breaking?${queryParams.join('&')}';
 
-    final response = await _get(path);
+    final response = await _get(path, timeout: const Duration(seconds: 30));
     if (response.statusCode == 200) {
       final list = jsonDecode(response.body) as List<dynamic>;
       return list.map((e) => BreakingNewsItemModel.fromJson(e)).toList();

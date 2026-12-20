@@ -83,8 +83,12 @@ class _NewsScreenState extends State<NewsScreen> {
     });
 
     try {
+      String? eventsError;
       final eventsFuture = ApiService.getEconomicEvents(forceRefresh: forceRefresh)
-          .catchError((_) => <EconomicEventModel>[]);
+          .catchError((e) {
+        eventsError = e.toString();
+        return <EconomicEventModel>[];
+      });
       final dxyFuture = ApiService.getDxyMetrics().then<DXYMetricsModel?>((v) => v).catchError((_) => null);
       final newsFuture = ApiService.getBreakingNews(forceRefresh: forceRefresh)
           .catchError((_) => <BreakingNewsItemModel>[]);
@@ -97,7 +101,13 @@ class _NewsScreenState extends State<NewsScreen> {
       if (mounted) {
         setState(() {
           _dxyMetrics = futures[0] as DXYMetricsModel?;
-          _allEvents = futures[1] as List<EconomicEventModel>;
+          final loadedEvents = futures[1] as List<EconomicEventModel>;
+          if (loadedEvents.isNotEmpty) {
+            _allEvents = loadedEvents;
+          }
+          if (eventsError != null && _allEvents.isEmpty) {
+            _errorMessage = 'Events load failed: $eventsError';
+          }
           _breakingNews = futures[2] as List<BreakingNewsItemModel>;
           _fedWatchData = futures[3] as Map<String, dynamic>?;
           final filtered = _filteredEvents;
@@ -363,7 +373,43 @@ class _NewsScreenState extends State<NewsScreen> {
                   // 5. Feed
                   if (_activeStreamTab == 0) ...[
                     if (events.isEmpty)
-                      _buildEmptyCard('No events match this filter.')
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: AppTheme.surface,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              _allEvents.isEmpty
+                                  ? 'No events loaded from server. Pull down or tap Refresh.'
+                                  : 'No events match filter ($_selectedCurrencyFilter / $_selectedImpactFilter). ${_allEvents.length} total available.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                            ),
+                            const SizedBox(height: 10),
+                            OutlinedButton(
+                              onPressed: () {
+                                if (_allEvents.isEmpty) {
+                                  _loadNewsData(forceRefresh: true);
+                                } else {
+                                  setState(() {
+                                    _selectedCurrencyFilter = 'ALL';
+                                    _selectedImpactFilter = 'ALL';
+                                  });
+                                }
+                              },
+                              child: Text(
+                                _allEvents.isEmpty ? 'Retry Load Events' : 'Show All ${_allEvents.length} Events',
+                                style: const TextStyle(fontSize: 11.5, color: AppTheme.accent),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
                     else ...[
                       _buildEventsList(events),
                       if (activeEv != null) ...[
