@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -147,7 +147,7 @@ class RBPEngine:
             return touches, freshness
 
         for idx, bar in a_peaks[-6:]:
-            zone_low = min(bar.open, bar.close)
+            zone_low = max(bar.open, bar.close)
             zone_high = bar.high
             ce = round((zone_low + zone_high) / 2.0, 5)
             tol = max((zone_high - zone_low) * 0.25, bar.close * 0.0005)
@@ -186,7 +186,7 @@ class RBPEngine:
                 )
 
         for idx, bar in v_troughs[-6:]:
-            zone_high = max(bar.open, bar.close)
+            zone_high = min(bar.open, bar.close)
             zone_low = bar.low
             ce = round((zone_low + zone_high) / 2.0, 5)
             tol = max((zone_high - zone_low) * 0.25, bar.close * 0.0005)
@@ -279,12 +279,41 @@ class RBPEngine:
         return levels
 
     @staticmethod
+    def _filter_closed_bars(bars: List[_Bar], timeframe: str, now_utc: datetime) -> List[_Bar]:
+        """
+        Returns only HTF bars that have completely finished/closed by `now_utc`.
+        An open, still-forming 1W, 1D, or 4H candle must NEVER trigger RBP rejection.
+        """
+        if not bars:
+            return []
+        tf = timeframe.lower()
+        closed: List[_Bar] = []
+        for b in bars:
+            ts = b.timestamp_utc
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            if tf == "4h":
+                close_dt = ts + timedelta(hours=4)
+            elif tf == "1d":
+                close_dt = ts.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+            elif tf == "1w":
+                week_start = (ts - timedelta(days=ts.weekday())).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                close_dt = week_start + timedelta(days=7)
+            else:
+                close_dt = ts
+            if now_utc >= close_dt:
+                closed.append(b)
+        return closed
+
+    @staticmethod
     def detect_htf_rejection(
         bars: List[_Bar],
         key_levels: List[RBPKeyLevel],
     ) -> Tuple[bool, Optional[str], Optional[RBPKeyLevel], Optional[_Bar]]:
         """
-        Checks the latest 1–2 HTF candles for a wick rejection of an MSNR Key Level
+        Checks the latest completely closed HTF candle for a wick rejection of an MSNR Key Level
         where the candle wicks into/beyond the level and closes back on the rejected side.
         """
         if len(bars) < 2 or not key_levels:
@@ -299,7 +328,7 @@ class RBPEngine:
         }
         sorted_levels = sorted(key_levels, key=lambda lv: priority.get(lv.level_type, 9))
 
-        for bar in reversed(bars[-2:]):
+        for bar in reversed(bars[-1:]):
             for lv in sorted_levels:
                 if lv.direction == "BULLISH":
                     swept_into = bar.low <= lv.zone_high
@@ -432,10 +461,11 @@ class RBPEngine:
 
         for variant, title, htf_tf, ltf_list in specs:
             htf_bars = tf_map.get(htf_tf, [])
-            levels = cls.detect_key_levels(htf_bars, htf_tf)
+            closed_htf_bars = cls._filter_closed_bars(htf_bars, htf_tf, now)
+            levels = cls.detect_key_levels(closed_htf_bars, htf_tf)
             all_key_levels.extend(levels)
 
-            rejected, direction, rejected_lv, rej_bar = cls.detect_htf_rejection(htf_bars, levels)
+            rejected, direction, rejected_lv, rej_bar = cls.detect_htf_rejection(closed_htf_bars, levels)
             bo_checks: List[RBPBreakoutConfirmation] = []
             confirmed_bo: Optional[RBPBreakoutConfirmation] = None
             signal: Optional[RBPSignalSetup] = None

@@ -356,10 +356,12 @@ class _RbpScreenState extends State<RbpScreen> {
           ),
           const SizedBox(height: 4),
           _stepRow(
-            done: v.signal != null,
-            text: v.signal != null
-                ? '3. Pullback detected after ${v.signal!.boTimeframe} (${v.signal!.action})'
-                : '3. Pullback after Break of Structure (BO)',
+            done: v.status == 'SIGNAL_READY',
+            text: v.status == 'SIGNAL_READY' && v.signal != null
+                ? '3. Pullback active after ${v.signal!.boTimeframe} (${v.signal!.action})'
+                : (v.signal != null
+                    ? '3. Waiting for Pullback after ${v.signal!.boTimeframe} (${v.signal!.action})'
+                    : '3. Pullback after Break of Structure (BO)'),
           ),
           if (v.boChecks.isNotEmpty) ...[
             const SizedBox(height: 8),

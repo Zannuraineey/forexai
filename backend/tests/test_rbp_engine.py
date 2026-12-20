@@ -158,3 +158,40 @@ async def test_rbp_fcm_and_telegram_notifications(db_session):
         assert "Reminder: DRD" in n2.body
         assert n2.payload["type"] == "RBP_BO_FORMED"
         assert mock_tg.await_count == 2
+
+
+def test_unclosed_daily_and_weekly_candles_are_not_rejected():
+    base_dt = datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc)
+    daily_specs = [
+        (7400, 7450, 7350, 7380),
+        (7380, 7400, 7250, 7269),  # Classic V support @ 7269
+        (7269, 7360, 7265, 7340),  # Bounce up (A_SHAPE close=7340)
+        (7340, 7342, 7300, 7320),
+        (7320, 7325, 7295, 7310),  # Quiet closed bar (no sweep of 7269 or 7340)
+        (7310, 7355, 7230, 7345),  # Today's forming Daily bar (2026-12-15) — NOT closed yet!
+    ]
+    bars_1d = _make_bars(daily_specs, base_dt, step_hours=24)
+
+    # Evaluate BEFORE 2026-12-16 00:00 UTC (the forming daily candle has NOT finished)
+    now_before_close = datetime(2026, 12, 15, 18, 0, tzinfo=timezone.utc)
+    res_open = RBPEngine.evaluate_from_bars(
+        symbol="STPRNG",
+        bars_by_tf={"1d": bars_1d, "4h": [], "1h": [], "15m": []},
+        current_price=7345.0,
+        pip_size=0.1,
+        now_utc=now_before_close,
+    )
+    drd_open = next(v for v in res_open.variants if v.variant == RBPVariant.DRD)
+    assert drd_open.rejection_detected is False
+
+    # Evaluate AFTER 2026-12-16 00:00 UTC (now the daily candle IS completely closed)
+    now_after_close = datetime(2026, 12, 16, 0, 5, tzinfo=timezone.utc)
+    res_closed = RBPEngine.evaluate_from_bars(
+        symbol="STPRNG",
+        bars_by_tf={"1d": bars_1d, "4h": [], "1h": [], "15m": []},
+        current_price=7345.0,
+        pip_size=0.1,
+        now_utc=now_after_close,
+    )
+    drd_closed = next(v for v in res_closed.variants if v.variant == RBPVariant.DRD)
+    assert drd_closed.rejection_detected is True
