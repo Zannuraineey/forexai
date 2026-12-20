@@ -195,3 +195,23 @@ def test_unclosed_daily_and_weekly_candles_are_not_rejected():
     )
     drd_closed = next(v for v in res_closed.variants if v.variant == RBPVariant.DRD)
     assert drd_closed.rejection_detected is True
+
+
+@pytest.mark.asyncio
+async def test_telegram_bot_commands_menu_and_handlers():
+    from app.services.notifications.telegram_bot_worker import BOT_COMMANDS, TelegramBotCommandWorker
+
+    names = [c["command"] for c in BOT_COMMANDS]
+    assert set(names) == {"rbp", "profile", "news", "session", "gold", "silver", "pairs", "status"}
+
+    worker = TelegramBotCommandWorker()
+    help_msg = await worker.handle_command("/help")
+    assert "/rbp" in help_msg
+    assert "/profile" in help_msg
+    assert "/news" in help_msg
+
+    sess_msg = await worker.handle_command("/session")
+    assert "MARKET SESSION" in sess_msg
+
+    status_msg = await worker.handle_command("/status")
+    assert "RBP Monitor" in status_msg

@@ -8,6 +8,7 @@ from app.core.database import init_db
 from app.api import api_router
 from app.services.market_data import get_market_data_provider, IngestionWorker
 from app.services.notifications import get_economic_event_worker
+from app.services.notifications.telegram_bot_worker import get_telegram_bot_worker
 from app.services.daily_profile.profile_monitor_worker import get_daily_profile_worker
 from app.services.rbp.rbp_monitor_worker import get_rbp_worker
 
@@ -40,10 +41,16 @@ async def lifespan(app: FastAPI):
         rbp_worker = get_rbp_worker()
         await rbp_worker.start()
 
+        # Sync Telegram Bot Menu commands & listen for /rbp, /profile, /news, /session, /status
+        tg_bot_worker = get_telegram_bot_worker()
+        await tg_bot_worker.start()
+
     yield
 
     # Shutdown
     logger.info("Initiating graceful shutdown...")
+    tg_bot_worker = get_telegram_bot_worker()
+    await tg_bot_worker.stop()
     rbp_worker = get_rbp_worker()
     await rbp_worker.stop()
     profile_worker = get_daily_profile_worker()
