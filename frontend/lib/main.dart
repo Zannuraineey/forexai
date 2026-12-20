@@ -5,6 +5,7 @@ import 'services/api_service.dart';
 import 'theme/app_theme.dart';
 import 'screens/markets_screen.dart';
 import 'screens/analysis_screen.dart';
+import 'screens/rbp_screen.dart';
 import 'screens/alerts_screen.dart';
 import 'screens/news_screen.dart';
 
@@ -339,8 +340,8 @@ class MainNavigationShellState extends State<MainNavigationShell> {
 
   void navigateToNews([String? eventId]) {
     setState(() {
-      _loadedTabs.add(3);
-      _currentIndex = 3;
+      _loadedTabs.add(4);
+      _currentIndex = 4;
     });
   }
 
@@ -372,11 +373,18 @@ class MainNavigationShellState extends State<MainNavigationShell> {
             )
           : const SizedBox.shrink(),
       _loadedTabs.contains(2)
+          ? RbpScreen(
+              key: ValueKey('rbp_$_selectedSymbolForAnalysis'),
+              initialSymbol: _selectedSymbolForAnalysis,
+              onOpenChart: _onSelectInstrumentForAnalysis,
+            )
+          : const SizedBox.shrink(),
+      _loadedTabs.contains(3)
           ? AlertsScreen(
               onSelectSymbol: _onSelectInstrumentForAnalysis,
             )
           : const SizedBox.shrink(),
-      _loadedTabs.contains(3)
+      _loadedTabs.contains(4)
           ? NewsScreen(
               onSelectInstrumentForAnalysis: _onSelectInstrumentForAnalysis,
             )
@@ -407,6 +415,11 @@ class MainNavigationShellState extends State<MainNavigationShell> {
               icon: Icon(Icons.query_stats_rounded, size: 20),
               activeIcon: Icon(Icons.query_stats_rounded, size: 20),
               label: 'Analysis',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.layers_outlined, size: 20),
+              activeIcon: Icon(Icons.layers_rounded, size: 20),
+              label: 'RBP',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.notifications_none_rounded, size: 20),

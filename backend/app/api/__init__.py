@@ -6,6 +6,7 @@ from app.api.notifications import router as notifications_router
 from app.api.news import router as news_router
 from app.api.daily_profile import router as daily_profile_router
 from app.api.sessions import router as sessions_router
+from app.api.rbp import router as rbp_router
 
 api_router = APIRouter()
 api_router.include_router(health_router)
@@ -15,3 +16,4 @@ api_router.include_router(notifications_router)
 api_router.include_router(news_router)
 api_router.include_router(daily_profile_router)
 api_router.include_router(sessions_router)
+api_router.include_router(rbp_router)

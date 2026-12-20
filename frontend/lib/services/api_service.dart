@@ -9,6 +9,7 @@ import '../models/market_item.dart';
 import '../models/market_context_model.dart';
 import '../models/news_intelligence.dart';
 import '../models/macro_ai_config.dart';
+import '../models/rbp_model.dart';
 import '../models/daily_profile.dart';
 
 class _CacheEntry {
@@ -508,5 +509,24 @@ class ApiService {
     if (response.statusCode != 200) {
       throw Exception('Failed to remove AI credentials: ${response.statusCode}');
     }
+  }
+
+  // ─── 7. RBP (Rejected Breakout & Pullback) ───────────────────────────────
+  static Future<RBPAnalysisResponse> getRbpAnalysis(String symbol) async {
+    return _dedupedGet<RBPAnalysisResponse>(
+      '/api/v1/rbp/${symbol.toUpperCase()}',
+      (json) => RBPAnalysisResponse.fromJson(json as Map<String, dynamic>),
+      ttl: const Duration(seconds: 15),
+    );
+  }
+
+  static Future<List<RBPAnalysisResponse>> getRbpWatchlist() async {
+    return _dedupedGet<List<RBPAnalysisResponse>>(
+      '/api/v1/rbp',
+      (json) => (json as List<dynamic>)
+          .map((e) => RBPAnalysisResponse.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      ttl: const Duration(seconds: 15),
+    );
   }
 }

@@ -5,6 +5,7 @@ import '../models/market_item.dart';
 import '../models/session_state.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/catalog_bottom_sheet.dart';
 import 'settings_screen.dart';
 
 class MarketsScreen extends StatefulWidget {
@@ -93,101 +94,18 @@ class _MarketsScreenState extends State<MarketsScreen> {
     }
   }
 
-  Future<void> _showAddSymbolDialog() async {
-    final controller = TextEditingController();
-    final symbol = await showDialog<String>(
+  void _showCatalogModal() {
+    showModalBottomSheet(
       context: context,
-      builder: (ctx) {
-        return AlertDialog(
-          backgroundColor: AppTheme.surface,
-          title: const Text(
-            'Add symbol',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Defaults are XAUUSD and XAGUSD. Add any catalog symbol you want to monitor (e.g. EURUSD, STPRNG, BTCUSD).',
-                style: TextStyle(fontSize: 12, color: AppTheme.textSecondary, height: 1.35),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: controller,
-                autofocus: true,
-                textCapitalization: TextCapitalization.characters,
-                style: const TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: AppTheme.textPrimary,
-                ),
-                decoration: InputDecoration(
-                  hintText: 'e.g. EURUSD',
-                  hintStyle: const TextStyle(color: AppTheme.textMuted, fontSize: 14),
-                  filled: true,
-                  fillColor: AppTheme.surfaceSubtle,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: const BorderSide(color: AppTheme.border),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: const BorderSide(color: AppTheme.border),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: const BorderSide(color: AppTheme.accent),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                ),
-                onSubmitted: (v) => Navigator.pop(ctx, v.trim().toUpperCase()),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel', style: TextStyle(color: AppTheme.textMuted)),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, controller.text.trim().toUpperCase()),
-              child: const Text('Add', style: TextStyle(color: AppTheme.accent, fontWeight: FontWeight.w700)),
-            ),
-          ],
-        );
-      },
+      isScrollControlled: true,
+      backgroundColor: AppTheme.background,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => CatalogBottomSheet(
+        onToggled: () => _loadData(),
+      ),
     );
-
-    if (symbol == null || symbol.isEmpty) return;
-
-    try {
-      final result = await ApiService.toggleInstrument(symbol);
-      final isActive = result['is_active'] == true;
-      // If it was already active and toggle turned it off, turn it back on
-      if (!isActive) {
-        await ApiService.toggleInstrument(symbol);
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('$symbol added to watchlist'),
-            backgroundColor: AppTheme.surfaceSubtle,
-          ),
-        );
-        await _loadData();
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Could not add $symbol. Use a catalog symbol (e.g. EURUSD, STPRNG).'),
-            backgroundColor: AppTheme.downRed,
-          ),
-        );
-      }
-    }
   }
 
   Future<void> _removeSymbol(String symbol) async {
@@ -239,8 +157,8 @@ class _MarketsScreenState extends State<MarketsScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.add_rounded, size: 22),
-            tooltip: 'Add symbol',
-            onPressed: _showAddSymbolDialog,
+            tooltip: 'Browse Catalog & Toggle Pairs',
+            onPressed: _showCatalogModal,
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined, size: 20),
@@ -366,12 +284,12 @@ class _MarketsScreenState extends State<MarketsScreen> {
             ),
             const SizedBox(height: 12),
             OutlinedButton(
-              onPressed: _showAddSymbolDialog,
+              onPressed: _showCatalogModal,
               style: OutlinedButton.styleFrom(
                 side: const BorderSide(color: AppTheme.border),
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               ),
-              child: const Text('Add symbol', style: TextStyle(color: AppTheme.textPrimary, fontSize: 12)),
+              child: const Text('Browse Catalog & Add Pairs', style: TextStyle(color: AppTheme.textPrimary, fontSize: 12)),
             ),
           ],
         ),
