@@ -107,13 +107,13 @@ async def test_telegram_topics():
     rbp_tid = TelegramNotifier.get_rbp_thread_id()
     prof_tid = TelegramNotifier.get_profile_thread_id()
 
-    rbp_ok = await TelegramNotifier.send_html(
+    rbp_res = await TelegramNotifier.send_html_detailed(
         "🔔 <b>TEST • RBP SIGNALS PAGE</b>\n"
         "━━━━━━━━━━━━━━━\n"
         f"Routed to Topic Thread ID: <code>{rbp_tid}</code>",
         thread_id=rbp_tid,
     )
-    prof_ok = await TelegramNotifier.send_html(
+    prof_res = await TelegramNotifier.send_html_detailed(
         "📈 <b>TEST • DAILY PROFILE &amp; NEWS PAGE</b>\n"
         "━━━━━━━━━━━━━━━\n"
         f"Routed to Topic Thread ID: <code>{prof_tid}</code>",
@@ -122,7 +122,9 @@ async def test_telegram_topics():
     return {
         "telegram_configured": TelegramNotifier.is_configured(),
         "rbp_thread_id": rbp_tid,
-        "rbp_sent": rbp_ok,
+        "rbp_sent": rbp_res.get("ok", False),
+        "rbp_detail": rbp_res,
         "profile_thread_id": prof_tid,
-        "profile_sent": prof_ok,
+        "profile_sent": prof_res.get("ok", False),
+        "profile_detail": prof_res,
     }

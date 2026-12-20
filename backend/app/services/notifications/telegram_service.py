@@ -42,46 +42,48 @@ class TelegramNotifier:
         )
 
     @classmethod
-    async def send_html(cls, html_text: str, thread_id: Optional[int] = None) -> bool:
-        """Sends a pre-formatted HTML message to all configured Telegram chat IDs."""
+    async def send_html_detailed(cls, html_text: str, thread_id: Optional[int] = None) -> Dict[str, Any]:
+        """Sends an HTML message and returns delivery status + per-chat Telegram API responses."""
         token = (settings.TELEGRAM_BOT_TOKEN or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
         chat_ids_raw = (settings.TELEGRAM_CHAT_ID or os.environ.get("TELEGRAM_CHAT_ID", "")).strip()
         if not token or not chat_ids_raw:
-            logger.debug("Telegram Bot not configured (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID missing).")
-            return False
+            return {"ok": False, "error": "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing", "results": []}
 
         chat_ids = [cid.strip() for cid in chat_ids_raw.split(",") if cid.strip()]
         url = f"https://api.telegram.org/bot{token}/sendMessage"
-
+        results = []
         sent_any = False
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                for cid in chat_ids:
+                for raw_cid in chat_ids:
+                    # Auto-fix 13-digit supergroup IDs missing leading '-' (e.g. 1005735772047 -> -1005735772047)
+                    cid = f"-{raw_cid}" if (raw_cid.isdigit() and raw_cid.startswith("100") and len(raw_cid) >= 12) else raw_cid
                     payload: Dict[str, Any] = {
                         "chat_id": cid,
                         "text": html_text,
                         "parse_mode": "HTML",
                         "disable_web_page_preview": True,
                     }
-                    # Forum topics only apply to group/supergroup chats (negative IDs like -100...)
                     if thread_id is not None and cid.startswith("-"):
                         payload["message_thread_id"] = thread_id
-
                     resp = await client.post(url, json=payload)
                     if resp.status_code == 200:
                         sent_any = True
+                        results.append({"chat_id": cid, "ok": True})
                         logger.info("Telegram alert delivered to chat_id=%s (thread=%s)", cid, thread_id)
                     else:
-                        logger.warning(
-                            "Telegram API returned %s for chat_id=%s: %s",
-                            resp.status_code,
-                            cid,
-                            resp.text,
-                        )
+                        results.append({"chat_id": cid, "ok": False, "status": resp.status_code, "detail": resp.text})
+                        logger.warning("Telegram API returned %s for chat_id=%s: %s", resp.status_code, cid, resp.text)
         except Exception as e:
             logger.warning("Failed to send Telegram notification: %s", e)
+            return {"ok": False, "error": str(e), "results": results}
+        return {"ok": sent_any, "results": results}
 
-        return sent_any
+    @classmethod
+    async def send_html(cls, html_text: str, thread_id: Optional[int] = None) -> bool:
+        """Sends a pre-formatted HTML message to all configured Telegram chat IDs."""
+        res = await cls.send_html_detailed(html_text, thread_id=thread_id)
+        return bool(res.get("ok"))
 
     @classmethod
     async def send_message(cls, title: str, body: str, thread_id: Optional[int] = None) -> bool:
