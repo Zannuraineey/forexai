@@ -1,15 +1,16 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import '../services/api_service.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 import '../models/news_intelligence.dart';
+import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 
-/// Professional Financial Trading-Terminal Market Intelligence Screen
-/// Follows rigorous financial application design principles:
-/// - Information-first, clean monospace & tabular numbers
-/// - Neutral deep terminal background, subtle 1px dividers
-/// - Zero generic "AI glow", zero futuristic illustrations, zero decorative emojis
-/// - Color applied strictly to communicate market state (Green/Red/Amber/Neutral)
+/// Clean Fundamental Terminal tailored to:
+/// 1. Forex Factory filtered data (USD, CAD, AUD) focusing on Previous vs Forecast
+/// 2. CME FedWatch Tool confluence (Left % vs Right %)
+/// 3. DXY context & Breaking Wire, leading directly into Technical Analysis.
 class NewsScreen extends StatefulWidget {
   final Function(String)? onSelectInstrumentForAnalysis;
 
@@ -27,45 +28,38 @@ class _NewsScreenState extends State<NewsScreen> {
   bool _isLoading = true;
   String? _errorMessage;
 
-  // Stream mode: 0 = Economic Calendar, 1 = Financial Wire / Breaking News
+  // Stream mode: 0 = Forex Factory Calendar, 1 = Breaking Wire
   int _activeStreamTab = 0;
 
   // Data states
   DXYMetricsModel? _dxyMetrics;
-  List<EconomicEventModel> _events = [];
+  List<EconomicEventModel> _allEvents = [];
   List<BreakingNewsItemModel> _breakingNews = [];
-  NewsIntelligenceReportModel? _intelligenceReport;
   String? _selectedEventId;
-  String _selectedPair = 'EURUSD';
 
-  // Filters
-  String _selectedCurrencyFilter = 'ALL';
-  String _selectedImpactFilter = 'ALL';
+  // Filters: default to user's core trio (USD, CAD, AUD)
+  String _selectedCurrencyFilter = 'USD_CAD_AUD';
+  String _selectedImpactFilter = 'HIGH_MED';
 
-  // Research Query State
-  final TextEditingController _queryCtrl = TextEditingController();
-  bool _isQuerying = false;
+  // CME FedWatch Tool Confluence state (adjustable dynamically by user)
+  // Left side (e.g. 17.3%) vs Right side (e.g. 82.7% USD Bullish / Hike)
+  double _fedWatchRightPct = 82.7;
 
-  final List<String> _availablePairs = [
-    'EURUSD',
-    'GBPUSD',
-    'USDJPY',
-    'XAUUSD',
-    'BTCUSD',
-    'AUDUSD',
-    'USDCAD',
-    'USDCHF',
+  static const String _cmeFedWatchUrl =
+      'https://www.cmegroup.com/markets/interest-rates/cme-fedwatch-tool.html';
+
+  final List<Map<String, String>> _currencyPresets = const [
+    {'id': 'USD_CAD_AUD', 'label': 'USD · CAD · AUD'},
+    {'id': 'USD', 'label': 'USD'},
+    {'id': 'CAD', 'label': 'CAD'},
+    {'id': 'AUD', 'label': 'AUD'},
+    {'id': 'ALL', 'label': 'ALL'},
   ];
 
-  final List<String> _currencyFilters = [
-    'ALL',
-    'USD',
-    'EUR',
-    'GBP',
-    'CAD',
-    'JPY',
-    'AUD',
-    'CHF',
+  final List<Map<String, String>> _impactPresets = const [
+    {'id': 'HIGH_MED', 'label': 'High & Med'},
+    {'id': 'HIGH', 'label': 'High Only'},
+    {'id': 'ALL', 'label': 'All Impact'},
   ];
 
   @override
@@ -80,35 +74,7 @@ class _NewsScreenState extends State<NewsScreen> {
   @override
   void dispose() {
     _countdownTimer?.cancel();
-    _queryCtrl.dispose();
     super.dispose();
-  }
-
-  String _formatEventCountdown(DateTime eventTimeUtc) {
-    final diff = eventTimeUtc.difference(DateTime.now().toUtc());
-    if (diff.isNegative) {
-      final passed = diff.abs();
-      if (passed.inMinutes < 15) {
-        return 'ACTIVE RELEASE';
-      } else if (passed.inHours < 1) {
-        return 'T+${passed.inMinutes}m';
-      } else {
-        return 'T+${passed.inHours}h';
-      }
-    } else {
-      final hours = diff.inHours.toString().padLeft(2, '0');
-      final minutes = (diff.inMinutes % 60).toString().padLeft(2, '0');
-      final seconds = (diff.inSeconds % 60).toString().padLeft(2, '0');
-      return 'T-$hours:$minutes:$seconds';
-    }
-  }
-
-  EconomicEventModel? get _activeEvent {
-    if (_selectedEventId != null) {
-      final match = _events.where((e) => e.id == _selectedEventId).toList();
-      if (match.isNotEmpty) return match.first;
-    }
-    return _intelligenceReport?.event ?? (_events.isNotEmpty ? _events.first : null);
   }
 
   Future<void> _loadNewsData({bool forceRefresh = false}) async {
@@ -119,230 +85,238 @@ class _NewsScreenState extends State<NewsScreen> {
 
     try {
       final futures = await Future.wait([
-        ApiService.getDxyMetrics().then<DXYMetricsModel?>((val) => val).catchError((_) => null),
-        ApiService.getEconomicEvents(
-          currency: _selectedCurrencyFilter == 'ALL' ? null : _selectedCurrencyFilter,
-          impact: _selectedImpactFilter == 'ALL' ? null : _selectedImpactFilter,
-        ).catchError((_) => <EconomicEventModel>[]),
-        ApiService.getBreakingNews(
-          currency: _selectedCurrencyFilter == 'ALL' ? null : _selectedCurrencyFilter,
-          forceRefresh: forceRefresh,
-        ).catchError((_) => <BreakingNewsItemModel>[]),
+        ApiService.getDxyMetrics().then<DXYMetricsModel?>((v) => v).catchError((_) => null),
+        ApiService.getEconomicEvents(forceRefresh: forceRefresh)
+            .catchError((_) => <EconomicEventModel>[]),
+        ApiService.getBreakingNews(forceRefresh: forceRefresh)
+            .catchError((_) => <BreakingNewsItemModel>[]),
       ]);
 
-      _dxyMetrics = futures[0] as DXYMetricsModel;
-      _events = futures[1] as List<EconomicEventModel>;
-      _breakingNews = futures[2] as List<BreakingNewsItemModel>;
-
-      if (_events.isNotEmpty && _selectedEventId == null) {
-        _selectedEventId = _events.first.id;
-      }
-
-      if (_selectedEventId != null) {
-        await _fetchEventIntelligence(_selectedEventId!);
-      }
-    } catch (e) {
-      _errorMessage = e.toString();
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  Future<void> _fetchEventIntelligence(String eventId) async {
-    try {
-      final report = await ApiService.getNewsIntelligence(
-        eventId: eventId,
-        forceRefresh: false,
-      );
       if (mounted) {
         setState(() {
-          _intelligenceReport = report;
+          _dxyMetrics = futures[0] as DXYMetricsModel?;
+          _allEvents = futures[1] as List<EconomicEventModel>;
+          _breakingNews = futures[2] as List<BreakingNewsItemModel>;
+          final filtered = _filteredEvents;
+          if (filtered.isNotEmpty &&
+              (_selectedEventId == null || !filtered.any((e) => e.id == _selectedEventId))) {
+            _selectedEventId = filtered.first.id;
+          }
+          _isLoading = false;
         });
       }
     } catch (e) {
-      debugPrint('Failed to load event intelligence: $e');
+      if (mounted) {
+        setState(() {
+          _errorMessage = e.toString();
+          _isLoading = false;
+        });
+      }
     }
   }
 
-  void _selectEvent(String eventId) {
-    setState(() => _selectedEventId = eventId);
-    _fetchEventIntelligence(eventId);
+  List<EconomicEventModel> get _filteredEvents {
+    return _allEvents.where((ev) {
+      final cur = ev.currency.toUpperCase();
+      if (_selectedCurrencyFilter == 'USD_CAD_AUD') {
+        if (cur != 'USD' && cur != 'CAD' && cur != 'AUD') return false;
+      } else if (_selectedCurrencyFilter != 'ALL') {
+        if (cur != _selectedCurrencyFilter) return false;
+      }
+
+      final imp = ev.impact.toUpperCase();
+      if (_selectedImpactFilter == 'HIGH') {
+        return imp == 'HIGH';
+      } else if (_selectedImpactFilter == 'HIGH_MED') {
+        return imp == 'HIGH' || imp == 'MEDIUM';
+      }
+      return true;
+    }).toList();
   }
 
-  Future<void> _handleCustomQuerySubmit(String queryText) async {
-    final query = queryText.trim();
-    if (query.isEmpty) return;
-
-    setState(() => _isQuerying = true);
-    try {
-      final response = await ApiService.askAiMacroAnalyst(
-        query: query,
-        userPairs: _availablePairs,
-      );
-      if (mounted) {
-        setState(() => _isQuerying = false);
-        _showQueryResultModal(response);
+  List<BreakingNewsItemModel> get _filteredNews {
+    return _breakingNews.where((item) {
+      if (_selectedCurrencyFilter == 'ALL') return true;
+      final curs = item.currencies.map((c) => c.toUpperCase()).toSet();
+      if (curs.isEmpty) return true;
+      if (_selectedCurrencyFilter == 'USD_CAD_AUD') {
+        return curs.contains('USD') || curs.contains('CAD') || curs.contains('AUD');
       }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isQuerying = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: AppTheme.surface,
-            content: Text('Query Notice: $e', style: const TextStyle(color: AppTheme.downRed)),
-          ),
+      return curs.contains(_selectedCurrencyFilter);
+    }).toList();
+  }
+
+  EconomicEventModel? get _activeEvent {
+    final list = _filteredEvents;
+    if (list.isEmpty) return null;
+    if (_selectedEventId != null) {
+      final match = list.where((e) => e.id == _selectedEventId);
+      if (match.isNotEmpty) return match.first;
+    }
+    return list.first;
+  }
+
+  String _formatEventCountdown(DateTime eventTimeUtc) {
+    final diff = eventTimeUtc.difference(DateTime.now().toUtc());
+    if (diff.isNegative) {
+      final passed = diff.abs();
+      if (passed.inMinutes < 15) return 'ACTIVE';
+      if (passed.inHours < 1) return 'T+${passed.inMinutes}m';
+      return 'T+${passed.inHours}h';
+    }
+    final h = diff.inHours.toString().padLeft(2, '0');
+    final m = (diff.inMinutes % 60).toString().padLeft(2, '0');
+    final s = (diff.inSeconds % 60).toString().padLeft(2, '0');
+    return 'T-$h:$m:$s';
+  }
+
+  /// Evaluates Forecast vs Previous (and Actual if released) per user's rule:
+  /// - USD increased (Forecast/Actual > Previous) -> USD Bullish -> XAUUSD SELL
+  /// - USD decreased (Forecast/Actual < Previous) -> USD Bearish -> XAUUSD BUY
+  _BiasResult _evaluateEventBias(EconomicEventModel ev) {
+    final cur = ev.currency.toUpperCase();
+    final ref = ev.actual ?? ev.forecast;
+    final prev = ev.previous;
+
+    if (ref == null || prev == null) {
+      return const _BiasResult(
+        currencyDir: 'NEUTRAL',
+        xauBias: 'WAIT DATA',
+        summary: 'Previous or Forecast not available yet.',
+        isXauSell: null,
+      );
+    }
+
+    final diff = ref - prev;
+    if (diff.abs() < 1e-6) {
+      return _BiasResult(
+        currencyDir: '$cur FLAT',
+        xauBias: 'NEUTRAL',
+        summary: '${ev.actual != null ? 'Actual' : 'Forecast'} matches Previous ($prev${ev.unit}).',
+        isXauSell: null,
+      );
+    }
+
+    final increased = diff > 0;
+    final metricName = ev.actual != null ? 'Actual' : 'Forecast';
+
+    if (cur == 'USD') {
+      if (increased) {
+        return _BiasResult(
+          currencyDir: 'USD ↑ (+${diff.toStringAsFixed(2)}${ev.unit})',
+          xauBias: 'XAUUSD SELL',
+          summary: '$metricName > Previous ($ref vs $prev${ev.unit}) → USD Stronger → XAUUSD Sell Bias',
+          isXauSell: true,
+        );
+      } else {
+        return _BiasResult(
+          currencyDir: 'USD ↓ (${diff.toStringAsFixed(2)}${ev.unit})',
+          xauBias: 'XAUUSD BUY',
+          summary: '$metricName < Previous ($ref vs $prev${ev.unit}) → USD Weaker → XAUUSD Buy Bias',
+          isXauSell: false,
         );
       }
     }
+
+    // CAD / AUD context
+    if (increased) {
+      return _BiasResult(
+        currencyDir: '$cur ↑ (+${diff.toStringAsFixed(2)}${ev.unit})',
+        xauBias: '$cur BULLISH',
+        summary: '$cur $metricName > Previous ($ref vs $prev${ev.unit}) → $cur Strength',
+        isXauSell: null,
+      );
+    } else {
+      return _BiasResult(
+        currencyDir: '$cur ↓ (${diff.toStringAsFixed(2)}${ev.unit})',
+        xauBias: '$cur BEARISH',
+        summary: '$cur $metricName < Previous ($ref vs $prev${ev.unit}) → $cur Weakness',
+        isXauSell: null,
+      );
+    }
   }
 
-  void _showQueryResultModal(AIQueryResponseModel res) {
+  void _openCmeFedWatchWebView() {
+    if (WebViewPlatform.instance == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('WebView unavailable in this build. Full rebuild needed.')),
+      );
+      return;
+    }
+
+    final controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..loadRequest(Uri.parse(_cmeFedWatchUrl));
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppTheme.surface,
+      backgroundColor: AppTheme.background,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(8)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
       ),
-      builder: (ctx) {
-        return DraggableScrollableSheet(
-          expand: false,
-          initialChildSize: 0.85,
-          maxChildSize: 0.95,
-          minChildSize: 0.5,
-          builder: (_, scrollCtrl) {
-            return ListView(
-              controller: scrollCtrl,
-              padding: const EdgeInsets.all(16),
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: AppTheme.surfaceSubtle,
-                        borderRadius: BorderRadius.circular(3),
-                        border: Border.all(color: AppTheme.border),
-                      ),
-                      child: Text(
-                        res.aiEngineUsed.toUpperCase(),
-                        style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: AppTheme.textSecondary),
-                      ),
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.88,
+        child: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: const BoxDecoration(
+                color: AppTheme.surface,
+                border: Border(bottom: BorderSide(color: AppTheme.border)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'CME FedWatch Tool (Live)',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.close, size: 18, color: AppTheme.textMuted),
-                      onPressed: () => Navigator.pop(ctx),
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  res.query,
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppTheme.background,
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: AppTheme.border),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'MACRO THESIS & LIQUIDITY EVALUATION',
-                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.textSecondary, letterSpacing: 0.5),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        res.aiAnalysis,
-                        style: const TextStyle(fontSize: 12, height: 1.4, color: AppTheme.textPrimary),
-                      ),
-                    ],
+                  IconButton(
+                    icon: const Icon(Icons.refresh, size: 18, color: AppTheme.textSecondary),
+                    onPressed: () => controller.reload(),
                   ),
-                ),
-                const SizedBox(height: 12),
-                const Text('INSTITUTIONAL TAKEAWAYS', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.textMuted, letterSpacing: 0.5)),
-                const SizedBox(height: 6),
-                ...res.keyTakeaways.map((t) => Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('• ', style: TextStyle(color: AppTheme.textSecondary)),
-                      Expanded(child: Text(t, style: const TextStyle(fontSize: 12, color: AppTheme.textPrimary))),
-                    ],
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 18, color: AppTheme.textMuted),
+                    onPressed: () => Navigator.pop(ctx),
                   ),
-                )),
-                const SizedBox(height: 12),
-                const Text('PAIR IMPACT MATRIX', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.textMuted, letterSpacing: 0.5)),
-                const SizedBox(height: 6),
-                ...res.pairAnalyses.map((p) => Container(
-                  margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: AppTheme.background,
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: AppTheme.border),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(p.symbol, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: AppTheme.textPrimary)),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: p.directionalBias == 'BULLISH'
-                              ? AppTheme.upGreen.withValues(alpha: 0.12)
-                              : (p.directionalBias == 'BEARISH' ? AppTheme.downRed.withValues(alpha: 0.12) : AppTheme.surfaceSubtle),
-                          borderRadius: BorderRadius.circular(3),
-                        ),
-                        child: Text(
-                          p.directionalBias,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color: p.directionalBias == 'BULLISH'
-                                ? AppTheme.upGreen
-                                : (p.directionalBias == 'BEARISH' ? AppTheme.downRed : AppTheme.textSecondary),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                )),
-              ],
-            );
-          },
-        );
-      },
+                ],
+              ),
+            ),
+            Expanded(
+              child: WebViewWidget(
+                controller: controller,
+                gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+                  Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final events = _filteredEvents;
+    final activeEv = _activeEvent;
+
     return Scaffold(
       backgroundColor: AppTheme.background,
       appBar: AppBar(
-        title: const FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text('MARKET INTELLIGENCE & EVENT RADAR'),
-        ),
+        title: const Text('News & Fundamental Radar'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh, size: 18),
-            tooltip: 'Refresh Feed',
+            icon: const Icon(Icons.refresh_rounded, size: 20),
+            tooltip: 'Refresh Forex Factory & DXY',
             onPressed: () => _loadNewsData(forceRefresh: true),
           ),
         ],
       ),
-      body: _isLoading && _dxyMetrics == null
+      body: _isLoading && _allEvents.isEmpty
           ? const Center(child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.textSecondary))
           : RefreshIndicator(
               onRefresh: () => _loadNewsData(forceRefresh: true),
@@ -353,42 +327,37 @@ class _NewsScreenState extends State<NewsScreen> {
                 children: [
                   if (_errorMessage != null) _buildErrorBanner(),
 
-                  // 1. Terminal Scenario Simulator
-                  _buildScenarioBar(),
-                  const SizedBox(height: 10),
-
+                  // 1. DXY Quick Card
                   if (_dxyMetrics != null) ...[
-                    _buildDxyTerminalCard(_dxyMetrics!),
+                    _buildDxyCompactCard(_dxyMetrics!),
                     const SizedBox(height: 10),
                   ],
 
-                  // 3. Tab Stream Selector (Calendar vs News Wire)
+                  // 2. CME FedWatch Confluence + Combined XAUUSD Verdict
+                  _buildCmeFedWatchCard(activeEv),
+                  const SizedBox(height: 12),
+
+                  // 3. Stream Tabs: Forex Factory Calendar vs Breaking Wire
                   _buildStreamSelectorTabs(),
                   const SizedBox(height: 8),
 
-                  // 4. Currency & Impact Filters
-                  _buildFilterChips(),
-                  const SizedBox(height: 8),
+                  // 4. Currency (USD / CAD / AUD) & Impact Filters
+                  _buildFilterBar(),
+                  const SizedBox(height: 10),
 
-                  // 5. Active Stream List
+                  // 5. Feed
                   if (_activeStreamTab == 0) ...[
-                    _buildEventsCarousel(),
-                    if (_activeEvent != null) ...[
-                      const SizedBox(height: 10),
-                      _buildSelectedEventIntelligenceCard(_activeEvent!),
+                    if (events.isEmpty)
+                      _buildEmptyCard('No events match this filter.')
+                    else ...[
+                      _buildEventsList(events),
+                      if (activeEv != null) ...[
+                        const SizedBox(height: 12),
+                        _buildSelectedEventDetailCard(activeEv),
+                      ],
                     ],
                   ] else ...[
                     _buildBreakingNewsList(),
-                  ],
-                  const SizedBox(height: 14),
-
-                  // 6. Macro Impact Synthesis Section
-                  if (_intelligenceReport != null) ...[
-                    _buildMacroSynthesisSection(_intelligenceReport!),
-                    const SizedBox(height: 14),
-
-                    // 7. Pair Specific Analysis Matrix
-                    _buildPairAnalysisSection(_intelligenceReport!),
                   ],
                   const SizedBox(height: 24),
                 ],
@@ -403,816 +372,457 @@ class _NewsScreenState extends State<NewsScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: AppTheme.downRed.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(6),
         border: Border.all(color: AppTheme.downRed.withValues(alpha: 0.3)),
+      ),
+      child: Text(_errorMessage!, style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
+    );
+  }
+
+  Widget _buildDxyCompactCard(DXYMetricsModel dxy) {
+    final isBull = dxy.trend == 'BULLISH';
+    final isBear = dxy.trend == 'BEARISH';
+    final c = isBull ? AppTheme.upGreen : (isBear ? AppTheme.downRed : AppTheme.textSecondary);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppTheme.border),
       ),
       child: Row(
         children: [
-          const Icon(Icons.error_outline, size: 14, color: AppTheme.downRed),
-          const SizedBox(width: 8),
-          Expanded(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('DXY BASKET', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.textMuted)),
+              const SizedBox(height: 2),
+              Text(
+                dxy.value > 0 ? dxy.value.toStringAsFixed(2) : '--',
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 16, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+              ),
+            ],
+          ),
+          const SizedBox(width: 14),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: c.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: c.withValues(alpha: 0.4)),
+            ),
             child: Text(
-              _errorMessage!,
-              style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+              dxy.trend,
+              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: c),
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  // --- 1. Terminal Scenario Simulator ---
-  Widget _buildScenarioBar() {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppTheme.surface,
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: AppTheme.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'MACRO SCENARIO SIMULATOR',
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.textSecondary,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              if (_intelligenceReport != null)
-                Flexible(
-                  child: Text(
-                    _intelligenceReport!.aiEngineUsed.toUpperCase(),
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: AppTheme.textMuted),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _queryCtrl,
-                  style: const TextStyle(fontSize: 12, color: AppTheme.textPrimary),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    filled: true,
-                    fillColor: AppTheme.background,
-                    hintText: "Simulate scenario (e.g. 'US Core CPI prints 3.1% YoY')...",
-                    hintStyle: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(3),
-                      borderSide: const BorderSide(color: AppTheme.border),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(3),
-                      borderSide: const BorderSide(color: AppTheme.accent),
-                    ),
-                  ),
-                  onSubmitted: _handleCustomQuerySubmit,
-                ),
-              ),
-              const SizedBox(width: 6),
-              OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: AppTheme.surfaceSubtle,
-                  foregroundColor: AppTheme.textPrimary,
-                  side: const BorderSide(color: AppTheme.border),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
-                ),
-                onPressed: _isQuerying ? null : () => _handleCustomQuerySubmit(_queryCtrl.text),
-                child: _isQuerying
-                    ? const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.5, color: AppTheme.textPrimary))
-                    : const Text('RUN', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
-              ),
-            ],
+          const Spacer(),
+          Text(
+            dxy.marketRegime,
+            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.textSecondary),
           ),
         ],
       ),
     );
   }
 
-  // --- 2. DXY Dollar Benchmark Card ---
-  Widget _buildDxyTerminalCard(DXYMetricsModel dxy) {
-    final isBullish = dxy.trend == 'BULLISH';
-    final trendColor = isBullish ? AppTheme.upGreen : (dxy.trend == 'BEARISH' ? AppTheme.downRed : AppTheme.textSecondary);
+  Widget _buildCmeFedWatchCard(EconomicEventModel? activeEv) {
+    final leftPct = 100.0 - _fedWatchRightPct;
+    final rightBullishUsd = _fedWatchRightPct >= 50.0;
+    final fedBiasColor = rightBullishUsd ? AppTheme.downRed : AppTheme.upGreen;
+    final fedBiasText = rightBullishUsd
+        ? 'USD BULLISH (${_fedWatchRightPct.toStringAsFixed(1)}%) → XAUUSD BEARISH'
+        : 'USD BEARISH (${leftPct.toStringAsFixed(1)}%) → XAUUSD BULLISH';
+
+    // Combine with selected USD event Forecast vs Previous if available
+    String? combinedVerdict;
+    Color verdictColor = fedBiasColor;
+    if (activeEv != null && activeEv.currency.toUpperCase() == 'USD') {
+      final evBias = _evaluateEventBias(activeEv);
+      if (evBias.isXauSell == true && rightBullishUsd) {
+        combinedVerdict = 'CONFLUENCE: USD Forecast ↑ + FedWatch Right ${_fedWatchRightPct.toStringAsFixed(1)}% → XAUUSD SELL';
+        verdictColor = AppTheme.downRed;
+      } else if (evBias.isXauSell == false && !rightBullishUsd) {
+        combinedVerdict = 'CONFLUENCE: USD Forecast ↓ + FedWatch Left ${leftPct.toStringAsFixed(1)}% → XAUUSD BUY';
+        verdictColor = AppTheme.upGreen;
+      } else if (evBias.isXauSell != null) {
+        combinedVerdict = 'MIXED: Forex Factory (${evBias.xauBias}) vs FedWatch — Wait for Technical Confirmation';
+        verdictColor = const Color(0xFFF59E0B);
+      }
+    }
 
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: AppTheme.surface,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: AppTheme.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 4,
+          Row(
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    'DXY (DOLLAR INDEX)',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.textPrimary,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                    decoration: BoxDecoration(
-                      color: trendColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                    child: Text(
-                      dxy.trend,
-                      style: TextStyle(
-                        fontSize: 8.5,
-                        fontWeight: FontWeight.w700,
-                        color: trendColor,
-                      ),
-                    ),
-                  ),
-                ],
+              const Expanded(
+                child: Text(
+                  'CME FEDWATCH CONFLUENCE',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.textMuted, letterSpacing: 0.6),
+                ),
               ),
-              Text(
-                'REGIME: ${dxy.marketRegime}',
-                style: const TextStyle(
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w600,
-                  color: AppTheme.textSecondary,
+              InkWell(
+                onTap: _openCmeFedWatchWebView,
+                borderRadius: BorderRadius.circular(6),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppTheme.accent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: AppTheme.accent.withValues(alpha: 0.4)),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.open_in_new_rounded, size: 12, color: AppTheme.accent),
+                      SizedBox(width: 4),
+                      Text('Open CME Tool', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.accent)),
+                    ],
+                  ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 4,
+          const SizedBox(height: 10),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  Text(
-                    dxy.value.toStringAsFixed(2),
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    '${dxy.changePct >= 0 ? '+' : ''}${dxy.changePct.toStringAsFixed(2)}%',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: dxy.changePct >= 0 ? AppTheme.upGreen : AppTheme.downRed,
-                    ),
-                  ),
-                ],
+              Text(
+                'Left (No Change): ${leftPct.toStringAsFixed(1)}%',
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.textSecondary),
               ),
               Text(
-                'RSI(14): ${dxy.rsi14.toStringAsFixed(1)}   |   200 EMA: ${dxy.ema200.toStringAsFixed(2)}',
-                style: const TextStyle(fontSize: 10.5, color: AppTheme.textMuted),
+                'Right (Hike / USD+): ${_fedWatchRightPct.toStringAsFixed(1)}%',
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          Slider(
+            value: _fedWatchRightPct,
+            min: 0,
+            max: 100,
+            divisions: 1000,
+            activeColor: AppTheme.accent,
+            inactiveColor: AppTheme.surfaceSubtle,
+            onChanged: (v) => setState(() => _fedWatchRightPct = double.parse(v.toStringAsFixed(1))),
+          ),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             decoration: BoxDecoration(
-              color: AppTheme.background,
-              borderRadius: BorderRadius.circular(3),
-              border: Border.all(color: AppTheme.borderSubtle),
+              color: fedBiasColor.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: fedBiasColor.withValues(alpha: 0.4)),
             ),
-            child: Row(
-              children: [
-                const Text(
-                  'STRUCTURE: ',
-                  style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.textMuted),
-                ),
-                Expanded(
-                  child: Text(
-                    dxy.smcStructure,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 10.5, color: AppTheme.textPrimary),
-                  ),
-                ),
-              ],
+            child: Text(
+              fedBiasText,
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: fedBiasColor),
             ),
           ),
+          if (combinedVerdict != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: verdictColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: verdictColor.withValues(alpha: 0.5)),
+              ),
+              child: Text(
+                combinedVerdict,
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: verdictColor),
+              ),
+            ),
+          ],
+          if (widget.onSelectInstrumentForAnalysis != null) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () => widget.onSelectInstrumentForAnalysis!('XAUUSD'),
+                icon: const Icon(Icons.candlestick_chart_outlined, size: 15, color: AppTheme.accent),
+                label: const Text(
+                  'Check XAUUSD Technicals',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppTheme.accent),
+                ),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 
-  // --- 3. Stream Selector Tabs ---
   Widget _buildStreamSelectorTabs() {
     return Row(
       children: [
-        Expanded(
-          child: GestureDetector(
-            onTap: () => setState(() => _activeStreamTab = 0),
-            child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 7),
-              decoration: BoxDecoration(
-                color: _activeStreamTab == 0 ? AppTheme.surfaceSubtle : AppTheme.surface,
-                borderRadius: BorderRadius.circular(3),
-                border: Border.all(
-                  color: _activeStreamTab == 0 ? AppTheme.accent : AppTheme.border,
-                ),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                'ECONOMIC CALENDAR (${_events.length})',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: _activeStreamTab == 0 ? AppTheme.textPrimary : AppTheme.textMuted,
-                  letterSpacing: 0.3,
-                ),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(width: 6),
-        Expanded(
-          child: GestureDetector(
-            onTap: () => setState(() => _activeStreamTab = 1),
-            child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 7),
-              decoration: BoxDecoration(
-                color: _activeStreamTab == 1 ? AppTheme.surfaceSubtle : AppTheme.surface,
-                borderRadius: BorderRadius.circular(3),
-                border: Border.all(
-                  color: _activeStreamTab == 1 ? AppTheme.accent : AppTheme.border,
-                ),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                'FINANCIAL WIRE (${_breakingNews.length})',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: _activeStreamTab == 1 ? AppTheme.textPrimary : AppTheme.textMuted,
-                  letterSpacing: 0.3,
-                ),
-              ),
-            ),
-          ),
-        ),
+        _streamTabBtn('Forex Factory Events', 0),
+        const SizedBox(width: 8),
+        _streamTabBtn('Financial Wire', 1),
       ],
     );
   }
 
-  // --- 4. Filters ---
-  Widget _buildFilterChips() {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          const Text('CCY: ', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.textMuted)),
-          const SizedBox(width: 4),
-          ..._currencyFilters.map((c) {
-            final isSel = _selectedCurrencyFilter == c;
-            return Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: GestureDetector(
-                onTap: () {
-                  setState(() => _selectedCurrencyFilter = c);
-                  _loadNewsData(forceRefresh: false);
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: isSel ? AppTheme.surfaceSubtle : AppTheme.surface,
-                    borderRadius: BorderRadius.circular(3),
-                    border: Border.all(color: isSel ? AppTheme.accent : AppTheme.border),
-                  ),
-                  child: Text(
-                    c,
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: isSel ? AppTheme.textPrimary : AppTheme.textMuted,
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }),
-          const SizedBox(width: 10),
-          const Text('IMPACT: ', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.textMuted)),
-          const SizedBox(width: 4),
-          ...['ALL', 'HIGH', 'MEDIUM'].map((imp) {
-            final isSel = _selectedImpactFilter == imp;
-            return Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: GestureDetector(
-                onTap: () {
-                  setState(() => _selectedImpactFilter = imp);
-                  _loadNewsData(forceRefresh: false);
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: isSel ? AppTheme.surfaceSubtle : AppTheme.surface,
-                    borderRadius: BorderRadius.circular(3),
-                    border: Border.all(
-                      color: isSel ? (imp == 'HIGH' ? AppTheme.downRed : AppTheme.accent) : AppTheme.border,
-                    ),
-                  ),
-                  child: Text(
-                    imp,
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: isSel
-                          ? (imp == 'HIGH' ? AppTheme.downRed : AppTheme.textPrimary)
-                          : AppTheme.textMuted,
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }),
-        ],
-      ),
-    );
-  }
-
-  // --- 5. Events Stream / Carousel ---
-  Widget _buildEventsCarousel() {
-    if (_events.isEmpty) {
-      return Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: AppTheme.surface,
-          borderRadius: BorderRadius.circular(4),
-          border: Border.all(color: AppTheme.border),
-        ),
-        child: const Center(
-          child: Text('No economic events found matching filter.', style: TextStyle(color: AppTheme.textMuted, fontSize: 11)),
-        ),
-      );
-    }
-
-    return SizedBox(
-      height: 132,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: _events.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (ctx, i) {
-          final ev = _events[i];
-          final isSelected = ev.id == _selectedEventId;
-          return _buildEventItem(ev, isSelected);
-        },
-      ),
-    );
-  }
-
-  Widget _buildEventItem(EconomicEventModel ev, bool isSelected) {
-    final hasActual = ev.actual != null;
-    final isHigh = ev.impact == 'HIGH';
-    final isBeat = ev.deviationBias == 'BEAT';
-    final isMissed = ev.deviationBias == 'MISSED';
-    final Color actualColor = isBeat
-        ? AppTheme.upGreen
-        : (isMissed ? AppTheme.downRed : (hasActual ? AppTheme.upGreen : AppTheme.textMuted));
-
-    return GestureDetector(
-      onTap: () => _selectEvent(ev.id),
-      child: Container(
-        width: 226,
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: isSelected ? AppTheme.surfaceSubtle : AppTheme.surface,
-          borderRadius: BorderRadius.circular(4),
-          border: Border.all(
-            color: isSelected ? AppTheme.accent : AppTheme.border,
-            width: isSelected ? 1.5 : 1,
+  Widget _streamTabBtn(String label, int index) {
+    final selected = _activeStreamTab == index;
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => _activeStreamTab = index),
+        borderRadius: BorderRadius.circular(6),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? AppTheme.accent : AppTheme.surface,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: selected ? AppTheme.accent : AppTheme.border),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: selected ? Colors.white : AppTheme.textSecondary,
+            ),
           ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                      decoration: BoxDecoration(
-                        color: isHigh ? AppTheme.downRed.withValues(alpha: 0.15) : AppTheme.surfaceSubtle,
-                        borderRadius: BorderRadius.circular(2),
-                        border: Border.all(color: isHigh ? AppTheme.downRed.withValues(alpha: 0.3) : AppTheme.border),
-                      ),
-                      child: Text(
-                        '${ev.currency}  ${ev.impact}',
-                        style: TextStyle(
-                          fontSize: 8.5,
-                          fontWeight: FontWeight.w700,
-                          color: isHigh ? AppTheme.downRed : AppTheme.textSecondary,
-                        ),
-                      ),
-                    ),
-                    if (ev.deviationBias != null) ...[
-                      const SizedBox(width: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                        decoration: BoxDecoration(
-                          color: isBeat
-                              ? AppTheme.upGreen.withValues(alpha: 0.15)
-                              : (isMissed ? AppTheme.downRed.withValues(alpha: 0.15) : AppTheme.surfaceSubtle),
-                          borderRadius: BorderRadius.circular(2),
-                          border: Border.all(
-                            color: isBeat
-                                ? AppTheme.upGreen.withValues(alpha: 0.3)
-                                : (isMissed ? AppTheme.downRed.withValues(alpha: 0.3) : AppTheme.border),
-                          ),
-                        ),
-                        child: Text(
-                          ev.deviationBias!,
-                          style: TextStyle(
-                            fontSize: 7.5,
-                            fontWeight: FontWeight.w700,
-                            color: isBeat
-                                ? AppTheme.upGreen
-                                : (isMissed ? AppTheme.downRed : AppTheme.textMuted),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                Text(
-                  _formatEventCountdown(ev.eventTimeUtc),
-                  style: TextStyle(
-                    fontSize: 9,
-                    fontWeight: FontWeight.w700,
-                    color: ev.eventTimeUtc.difference(DateTime.now().toUtc()).isNegative &&
-                            ev.eventTimeUtc.difference(DateTime.now().toUtc()).abs().inMinutes < 15
-                        ? AppTheme.downRed
-                        : (hasActual ? AppTheme.upGreen : AppTheme.textSecondary),
-                  ),
-                ),
-              ],
-            ),
-            Text(
-              ev.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: AppTheme.textPrimary,
-                height: 1.25,
-              ),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                _buildMetricCol('ACTUAL', ev.rawActual ?? (ev.actual != null ? '${ev.actual}${ev.unit}' : '--'), actualColor),
-                _buildMetricCol('FORECAST', ev.rawForecast ?? (ev.forecast != null ? '${ev.forecast}${ev.unit}' : '--'), AppTheme.textSecondary),
-                _buildMetricCol('PREVIOUS', ev.rawPrevious ?? (ev.previous != null ? '${ev.previous}${ev.unit}' : '--'), AppTheme.textMuted),
-              ],
-            ),
-          ],
-        ),
       ),
     );
   }
 
-  Widget _buildMetricCol(String label, String val, Color valColor) {
+  Widget _buildFilterBar() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(fontSize: 7.5, fontWeight: FontWeight.w700, color: AppTheme.textMuted)),
-        const SizedBox(height: 1.5),
-        Text(val, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: valColor)),
+        SizedBox(
+          height: 32,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: _currencyPresets.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 6),
+            itemBuilder: (context, idx) {
+              final item = _currencyPresets[idx];
+              final sel = _selectedCurrencyFilter == item['id'];
+              return ChoiceChip(
+                label: Text(item['label']!),
+                selected: sel,
+                selectedColor: AppTheme.accent,
+                backgroundColor: AppTheme.surface,
+                side: BorderSide(color: sel ? AppTheme.accent : AppTheme.border),
+                labelStyle: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: sel ? Colors.white : AppTheme.textSecondary,
+                ),
+                onSelected: (_) {
+                  setState(() {
+                    _selectedCurrencyFilter = item['id']!;
+                    _selectedEventId = null;
+                  });
+                },
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 6),
+        SizedBox(
+          height: 30,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: _impactPresets.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 6),
+            itemBuilder: (context, idx) {
+              final item = _impactPresets[idx];
+              final sel = _selectedImpactFilter == item['id'];
+              return ChoiceChip(
+                label: Text(item['label']!),
+                selected: sel,
+                selectedColor: AppTheme.surfaceSubtle,
+                backgroundColor: AppTheme.surface,
+                side: BorderSide(color: sel ? AppTheme.accent : AppTheme.border),
+                labelStyle: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: sel ? AppTheme.textPrimary : AppTheme.textMuted,
+                ),
+                onSelected: (_) => setState(() => _selectedImpactFilter = item['id']!),
+              );
+            },
+          ),
+        ),
       ],
     );
   }
 
-  // --- Selected Event Live Intelligence Card ---
-  Widget _buildSelectedEventIntelligenceCard(EconomicEventModel ev) {
-    final hasActual = ev.actual != null;
-    final isBeat = ev.deviationBias == 'BEAT';
-    final isMissed = ev.deviationBias == 'MISSED';
-    final biasColor = isBeat
-        ? AppTheme.upGreen
-        : (isMissed ? AppTheme.downRed : (hasActual ? AppTheme.surfaceSubtle : AppTheme.accent));
-
-    final actualDisplay = ev.rawActual ?? (ev.actual != null ? '${ev.actual}${ev.unit}' : '--');
-    final forecastDisplay = ev.rawForecast ?? (ev.forecast != null ? '${ev.forecast}${ev.unit}' : '--');
-    final previousDisplay = ev.rawPrevious ?? (ev.previous != null ? '${ev.previous}${ev.unit}' : '--');
-
+  Widget _buildEventsList(List<EconomicEventModel> events) {
     return Container(
-      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: AppTheme.surface,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(8),
         border: Border.all(color: AppTheme.border),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: AppTheme.surfaceSubtle,
-                      borderRadius: BorderRadius.circular(2),
-                      border: Border.all(color: AppTheme.border),
-                    ),
-                    child: Text(
-                      '${ev.currency} • ${ev.impact} IMPACT',
-                      style: const TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.textSecondary,
-                      ),
-                    ),
-                  ),
-                  if (ev.deviationBias != null) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: biasColor.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(2),
-                        border: Border.all(color: biasColor.withValues(alpha: 0.3)),
-                      ),
-                      child: Text(
-                        ev.deviationBias!,
-                        style: TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w700,
-                          color: biasColor,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              Text(
-                'TIME: ${_formatEventCountdown(ev.eventTimeUtc)}',
-                style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.textMuted),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            ev.title,
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: AppTheme.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 10),
+        children: events.take(15).map((ev) {
+          final isSelected = ev.id == (_activeEvent?.id);
+          final bias = _evaluateEventBias(ev);
+          final impColor = ev.impact.toUpperCase() == 'HIGH' ? AppTheme.downRed : const Color(0xFFF59E0B);
+          final biasColor = bias.isXauSell == true
+              ? AppTheme.downRed
+              : (bias.isXauSell == false ? AppTheme.upGreen : AppTheme.textSecondary);
 
-          // 3-Column Metrics Comparison Grid
-          Row(
-            children: [
-              Expanded(
-                child: _buildValueBox(
-                  'ACTUAL PRINT',
-                  actualDisplay,
-                  hasActual ? (isBeat ? AppTheme.upGreen : (isMissed ? AppTheme.downRed : AppTheme.textPrimary)) : AppTheme.textMuted,
-                  isHighlighted: hasActual,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildValueBox(
-                  'CONSENSUS FORECAST',
-                  forecastDisplay,
-                  AppTheme.textPrimary,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildValueBox(
-                  'PREVIOUS BASELINE',
-                  previousDisplay,
-                  AppTheme.textSecondary,
-                ),
-              ),
-            ],
-          ),
-
-          // Live Consensus Expectation
-          if (ev.consensusExpectation != null && ev.consensusExpectation!.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+          return InkWell(
+            onTap: () => setState(() => _selectedEventId = ev.id),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
-                color: AppTheme.background,
-                borderRadius: BorderRadius.circular(3),
-                border: Border.all(color: AppTheme.borderSubtle),
+                color: isSelected ? AppTheme.surfaceSubtle : Colors.transparent,
+                border: const Border(bottom: BorderSide(color: AppTheme.borderSubtle)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'LIVE CONSENSUS EXPECTATION',
-                    style: TextStyle(
-                      fontSize: 8.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.textMuted,
-                      letterSpacing: 0.5,
-                    ),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: impColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          '${ev.currency} · ${ev.impact}',
+                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: impColor),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          ev.title,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _formatEventCountdown(ev.eventTimeUtc),
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, color: AppTheme.textMuted),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    ev.consensusExpectation!,
-                    style: const TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppTheme.textPrimary,
-                      height: 1.3,
-                    ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Text(
+                        'Prev: ${ev.rawPrevious ?? (ev.previous != null ? '${ev.previous}${ev.unit}' : '--')}',
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: AppTheme.textSecondary),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        'Fcst: ${ev.rawForecast ?? (ev.forecast != null ? '${ev.forecast}${ev.unit}' : '--')}',
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+                      ),
+                      if (ev.actual != null || ev.rawActual != null) ...[
+                        const SizedBox(width: 12),
+                        Text(
+                          'Act: ${ev.rawActual ?? '${ev.actual}${ev.unit}'}',
+                          style: TextStyle(fontFamily: 'monospace', fontSize: 11, fontWeight: FontWeight.w700, color: biasColor),
+                        ),
+                      ],
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: biasColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          bias.xauBias,
+                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: biasColor),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
-          ],
-
-          // Directional Scenario Triggers
-          if (ev.bullishTrigger != null || ev.bearishTrigger != null) ...[
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                if (ev.bullishTrigger != null)
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(7),
-                      decoration: BoxDecoration(
-                        color: AppTheme.upGreen.withValues(alpha: 0.06),
-                        borderRadius: BorderRadius.circular(3),
-                        border: Border.all(color: AppTheme.upGreen.withValues(alpha: 0.2)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            '▲ HAWKISH / BULLISH TRIGGER',
-                            style: TextStyle(
-                              fontSize: 8,
-                              fontWeight: FontWeight.w700,
-                              color: AppTheme.upGreen,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            ev.bullishTrigger!,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                if (ev.bullishTrigger != null && ev.bearishTrigger != null) const SizedBox(width: 6),
-                if (ev.bearishTrigger != null)
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.all(7),
-                      decoration: BoxDecoration(
-                        color: AppTheme.downRed.withValues(alpha: 0.06),
-                        borderRadius: BorderRadius.circular(3),
-                        border: Border.all(color: AppTheme.downRed.withValues(alpha: 0.2)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            '▼ DOVISH / BEARISH TRIGGER',
-                            style: TextStyle(
-                              fontSize: 8,
-                              fontWeight: FontWeight.w700,
-                              color: AppTheme.downRed,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            ev.bearishTrigger!,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ],
+          );
+        }).toList(),
       ),
     );
   }
 
-  Widget _buildValueBox(String label, String value, Color valueColor, {bool isHighlighted = false}) {
+  Widget _buildSelectedEventDetailCard(EconomicEventModel ev) {
+    final bias = _evaluateEventBias(ev);
+    final biasColor = bias.isXauSell == true
+        ? AppTheme.downRed
+        : (bias.isXauSell == false ? AppTheme.upGreen : AppTheme.textSecondary);
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: isHighlighted ? AppTheme.surfaceSubtle : AppTheme.background,
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(
-          color: isHighlighted ? AppTheme.accent.withValues(alpha: 0.3) : AppTheme.borderSubtle,
-        ),
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppTheme.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            label,
-            style: const TextStyle(
-              fontSize: 7.5,
-              fontWeight: FontWeight.w700,
-              color: AppTheme.textMuted,
+            '${ev.currency} • ${ev.title}',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+          ),
+          const SizedBox(height: 6),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: biasColor.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              bias.summary,
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: biasColor),
             ),
           ),
-          const SizedBox(height: 3),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              color: valueColor,
+          if (ev.meaning.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              ev.meaning,
+              style: const TextStyle(fontSize: 11.5, color: AppTheme.textSecondary, height: 1.35),
             ),
-          ),
+          ],
         ],
       ),
     );
   }
 
-  // --- Financial Wire / Breaking News ---
   Widget _buildBreakingNewsList() {
-    if (_breakingNews.isEmpty) {
-      return Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: AppTheme.surface,
-          borderRadius: BorderRadius.circular(4),
-          border: Border.all(color: AppTheme.border),
-        ),
-        child: const Center(
-          child: Text('No wire stories available for active filter.', style: TextStyle(color: AppTheme.textMuted, fontSize: 11)),
-        ),
-      );
+    final list = _filteredNews;
+    if (list.isEmpty) {
+      return _buildEmptyCard('No breaking financial wire headlines for this filter.');
     }
-
     return Column(
-      children: _breakingNews.take(5).map((n) {
-        final isBull = n.sentiment == 'BULLISH';
-        final isBear = n.sentiment == 'BEARISH';
-        final sentColor = isBull ? AppTheme.upGreen : (isBear ? AppTheme.downRed : AppTheme.textMuted);
-
+      children: list.take(12).map((item) {
         return Container(
-          margin: const EdgeInsets.only(bottom: 6),
-          padding: const EdgeInsets.all(10),
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: AppTheme.surface,
-            borderRadius: BorderRadius.circular(4),
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(color: AppTheme.border),
           ),
           child: Column(
@@ -1221,41 +831,30 @@ class _NewsScreenState extends State<NewsScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      Text(n.source, style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.textSecondary)),
-                      const SizedBox(width: 6),
-                      Text('• ${n.currencies.join('/')}', style: const TextStyle(fontSize: 9.5, color: AppTheme.textMuted)),
-                    ],
+                  Text(
+                    '${item.source} · ${item.currencies.join(', ')}',
+                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.accent),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                    decoration: BoxDecoration(
-                      color: sentColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                    child: Text(n.sentiment, style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w700, color: sentColor)),
+                  Text(
+                    item.sentiment,
+                    style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppTheme.textMuted),
                   ),
                 ],
               ),
               const SizedBox(height: 4),
-              Text(n.title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textPrimary)),
-              const SizedBox(height: 3),
-              Text(n.summary, style: const TextStyle(fontSize: 10.5, color: AppTheme.textSecondary, height: 1.3), maxLines: 2, overflow: TextOverflow.ellipsis),
-              const SizedBox(height: 6),
-              Align(
-                alignment: Alignment.centerRight,
-                child: InkWell(
-                  onTap: () => _handleCustomQuerySubmit('Analyze macroeconomic impact of wire story: ${n.title}'),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 2),
-                    child: Text(
-                      'SIMULATE IMPACT →',
-                      style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.textSecondary),
-                    ),
-                  ),
-                ),
+              Text(
+                item.title,
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
               ),
+              if (item.summary.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  item.summary,
+                  style: const TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
             ],
           ),
         );
@@ -1263,763 +862,30 @@ class _NewsScreenState extends State<NewsScreen> {
     );
   }
 
-  // --- 6. Macro Impact Synthesis Section ---
-  Widget _buildMacroSynthesisSection(NewsIntelligenceReportModel report) {
+  Widget _buildEmptyCard(String msg) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(20),
+      alignment: Alignment.center,
       decoration: BoxDecoration(
         color: AppTheme.surface,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(8),
         border: Border.all(color: AppTheme.border),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'MACRO IMPACT SYNTHESIS',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.textPrimary,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              Flexible(
-                child: Text(
-                  report.aiEngineUsed.toUpperCase(),
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: AppTheme.textMuted),
-                ),
-              ),
-            ],
-          ),
-          if (report.spikeWarning != null && report.spikeWarning!.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: AppTheme.downRed.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(3),
-                border: Border.all(color: AppTheme.downRed.withValues(alpha: 0.3)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.warning_amber_outlined, size: 14, color: AppTheme.downRed),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      report.spikeWarning!,
-                      style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppTheme.downRed),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          const SizedBox(height: 10),
-          _buildSynthesisRow('DEVIATION ANALYSIS', report.deviationAnalysis),
-          _buildSynthesisRow('HISTORICAL PRECEDENT', report.historicalComparison),
-          _buildSynthesisRow('MACRO REGIME & DXY', report.macroRegimeSummary),
-          _buildSynthesisRow('SMC TECHNICAL SYNTHESIS', report.smcTechnicalSynthesis),
-          if (report.institutionalOrderSummary != null && report.institutionalOrderSummary!.isNotEmpty)
-            _buildSynthesisRow('INSTITUTIONAL ORDERS', report.institutionalOrderSummary!),
-          if (report.macroReversalWindow != null && report.macroReversalWindow!.isNotEmpty)
-            _buildSynthesisRow('REVERSAL TIMING WINDOW', report.macroReversalWindow!),
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: AppTheme.background,
-              borderRadius: BorderRadius.circular(3),
-              border: Border.all(color: AppTheme.border),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'ACTIONABLE DIRECTIVE',
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.textSecondary,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  report.actionableConclusion,
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    color: AppTheme.textPrimary,
-                    height: 1.35,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+      child: Text(msg, style: const TextStyle(fontSize: 12, color: AppTheme.textMuted)),
     );
   }
+}
 
-  Widget _buildSynthesisRow(String title, String body) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 9.5,
-              fontWeight: FontWeight.w700,
-              color: AppTheme.textMuted,
-              letterSpacing: 0.4,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            body,
-            style: const TextStyle(
-              fontSize: 11,
-              color: AppTheme.textPrimary,
-              height: 1.35,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+class _BiasResult {
+  final String currencyDir;
+  final String xauBias;
+  final String summary;
+  final bool? isXauSell;
 
-  // --- 7. Pair-Specific Impact Analysis Section ---
-  Widget _buildPairAnalysisSection(NewsIntelligenceReportModel report) {
-    final activeAnalysis = report.pairAnalyses.firstWhere(
-      (p) => p.symbol == _selectedPair,
-      orElse: () => report.pairAnalyses.isNotEmpty
-          ? report.pairAnalyses.first
-          : PairImpactAnalysisModel(
-              symbol: _selectedPair,
-              directionalBias: 'NEUTRAL',
-              confidence: 0.5,
-              correlationToUsd: 'INVERSE',
-              smcConfluence: 'Structure aligning with dealing range.',
-              keyLevels: {},
-              tradeThesis: 'Accumulation in discount zone.',
-            ),
-    );
-
-    final isBull = activeAnalysis.directionalBias == 'BULLISH';
-    final isBear = activeAnalysis.directionalBias == 'BEARISH';
-    final biasColor = isBull ? AppTheme.upGreen : (isBear ? AppTheme.downRed : AppTheme.textSecondary);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text(
-              'PAIR SPECIFIC USD SENSITIVITY',
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                color: AppTheme.textMuted,
-                letterSpacing: 0.8,
-              ),
-            ),
-            Text(
-              'CONFIDENCE: ${(activeAnalysis.confidence * 100).toInt()}%',
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                color: biasColor,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: _availablePairs.map((sym) {
-              final isSel = sym == _selectedPair;
-              return Padding(
-                padding: const EdgeInsets.only(right: 5),
-                child: GestureDetector(
-                  onTap: () => setState(() => _selectedPair = sym),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: isSel ? AppTheme.surfaceSubtle : AppTheme.surface,
-                      borderRadius: BorderRadius.circular(3),
-                      border: Border.all(color: isSel ? AppTheme.accent : AppTheme.border),
-                    ),
-                    child: Text(
-                      sym,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: isSel ? AppTheme.textPrimary : AppTheme.textMuted,
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: AppTheme.surface,
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: AppTheme.border),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  Text(
-                    activeAnalysis.symbol,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.textPrimary,
-                    ),
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: biasColor.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                        child: Text(
-                          activeAnalysis.directionalBias,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color: biasColor,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '${activeAnalysis.correlationToUsd} TO USD',
-                        style: const TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppTheme.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                activeAnalysis.tradeThesis,
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  color: AppTheme.textPrimary,
-                  height: 1.35,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                activeAnalysis.smcConfluence,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  color: AppTheme.textSecondary,
-                  height: 1.3,
-                ),
-              ),
-              if (activeAnalysis.keyLevels.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: AppTheme.background,
-                    borderRadius: BorderRadius.circular(3),
-                    border: Border.all(color: AppTheme.borderSubtle),
-                  ),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        _buildKeyLevelItem('CURRENT', activeAnalysis.keyLevels['current']),
-                        const SizedBox(width: 14),
-                        _buildKeyLevelItem('SWING HIGH', activeAnalysis.keyLevels['swing_high']),
-                        const SizedBox(width: 14),
-                        _buildKeyLevelItem('SWING LOW', activeAnalysis.keyLevels['swing_low']),
-                        const SizedBox(width: 14),
-                        _buildKeyLevelItem('INVALIDATION', activeAnalysis.keyLevels['invalidation']),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-              _buildOrderDensityCard(activeAnalysis),
-              _buildManipulationCard(activeAnalysis),
-              _buildReversalTimingCard(activeAnalysis),
-              _buildOrderBlueprintCard(activeAnalysis),
-              _buildSpikeDetectionCard(activeAnalysis),
-              const SizedBox(height: 10),
-              if (widget.onSelectInstrumentForAnalysis != null)
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: AppTheme.surfaceSubtle,
-                      foregroundColor: AppTheme.textPrimary,
-                      side: const BorderSide(color: AppTheme.border),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                    ),
-                    onPressed: () => widget.onSelectInstrumentForAnalysis!(activeAnalysis.symbol),
-                    child: Text(
-                      'INSPECT ${activeAnalysis.symbol} CHART →',
-                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildOrderDensityCard(PairImpactAnalysisModel active) {
-    final density = active.orderDensity;
-    if (density == null) return const SizedBox.shrink();
-
-    final digits = active.symbol.contains('JPY') ? 3 : 5;
-
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppTheme.background,
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: AppTheme.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'ORDER DENSITY & POOL CONCENTRATION',
-            style: TextStyle(
-              fontSize: 9.5,
-              fontWeight: FontWeight.w700,
-              color: AppTheme.textSecondary,
-              letterSpacing: 0.4,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: AppTheme.surface,
-                    borderRadius: BorderRadius.circular(2),
-                    border: Border.all(color: AppTheme.borderSubtle),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'BUY-SIDE (BSL)',
-                        style: TextStyle(fontSize: 8, fontWeight: FontWeight.w700, color: AppTheme.textMuted),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        density.buySideLiquidity.toStringAsFixed(digits),
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.upGreen),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: AppTheme.surface,
-                    borderRadius: BorderRadius.circular(2),
-                    border: Border.all(color: AppTheme.borderSubtle),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'SELL-SIDE (SSL)',
-                        style: TextStyle(fontSize: 8, fontWeight: FontWeight.w700, color: AppTheme.textMuted),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        density.sellSideLiquidity.toStringAsFixed(digits),
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.downRed),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (density.orderVolumeConcentration.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              density.orderVolumeConcentration.replaceAll('_', ' '),
-              style: const TextStyle(
-                fontSize: 9.5,
-                color: AppTheme.textSecondary,
-                height: 1.3,
-              ),
-            ),
-          ],
-          if (density.orderBlockZone.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                const Text(
-                  'ORDER BLOCK ZONE: ',
-                  style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: AppTheme.textMuted),
-                ),
-                Expanded(
-                  child: Text(
-                    density.orderBlockZone,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: AppTheme.textPrimary),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildManipulationCard(PairImpactAnalysisModel active) {
-    final manip = active.manipulation;
-    if (manip == null) return const SizedBox.shrink();
-
-    final isHighJudas = manip.judasSwingRisk.toUpperCase() == 'HIGH';
-    final judasColor = isHighJudas ? AppTheme.downRed : (manip.judasSwingRisk.toUpperCase() == 'MEDIUM' ? Colors.amber : AppTheme.upGreen);
-
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppTheme.background,
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: AppTheme.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Flexible(
-                child: Text(
-                  'MANIPULATION & LIQUIDITY TRAP',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.textSecondary,
-                    letterSpacing: 0.4,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                'JUDAS RISK: ${manip.judasSwingRisk}',
-                style: TextStyle(
-                  fontSize: 9,
-                  fontWeight: FontWeight.w700,
-                  color: judasColor,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              Text(
-                'PATTERN: ${manip.trapType.replaceAll('_', ' ')}',
-                style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: AppTheme.textMuted),
-              ),
-              if (manip.reversalExpected) ...[
-                const Text('•', style: TextStyle(color: AppTheme.textMuted)),
-                const Text(
-                  'HIGH REVERSAL PROBABILITY',
-                  style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.upGreen),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            manip.manipulationThesis,
-            style: const TextStyle(
-              fontSize: 10.5,
-              color: AppTheme.textPrimary,
-              height: 1.35,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildReversalTimingCard(PairImpactAnalysisModel active) {
-    final timing = active.reversalTiming;
-    if (timing == null) return const SizedBox.shrink();
-
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppTheme.background,
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: AppTheme.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'DIRECTION REVERSAL TIMING PHASES',
-            style: TextStyle(
-              fontSize: 9.5,
-              fontWeight: FontWeight.w700,
-              color: AppTheme.textSecondary,
-              letterSpacing: 0.4,
-            ),
-          ),
-          const SizedBox(height: 6),
-          _buildTimingPhaseRow('1. Initial Spike (Sweep)', timing.initialSpikeDuration, AppTheme.downRed),
-          _buildTimingPhaseRow('2. Judas Inflection', timing.reversalInflectionWindow, Colors.amber),
-          _buildTimingPhaseRow('3. Trend Expansion', timing.trueTrendExpansionTime, AppTheme.upGreen),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              const Text('ENTRY RULE: ', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: AppTheme.textMuted)),
-              Expanded(
-                child: Text(
-                  timing.safeEntryTime,
-                  style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: AppTheme.textPrimary),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTimingPhaseRow(String phase, String desc, Color color) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 3),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 4,
-            height: 4,
-            margin: const EdgeInsets.only(top: 5, right: 6),
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          Expanded(
-            child: RichText(
-              text: TextSpan(
-                style: const TextStyle(fontSize: 9.5, color: AppTheme.textSecondary),
-                children: [
-                  TextSpan(
-                    text: '$phase: ',
-                    style: TextStyle(fontWeight: FontWeight.w700, color: color),
-                  ),
-                  TextSpan(text: desc),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildOrderBlueprintCard(PairImpactAnalysisModel active) {
-    final blueprint = active.orderBlueprint;
-    if (blueprint == null) return const SizedBox.shrink();
-
-    final isBuy = blueprint.action.toUpperCase().contains('BUY');
-    final actionColor = isBuy ? AppTheme.upGreen : AppTheme.downRed;
-    final digits = active.symbol.contains('JPY') ? 3 : 5;
-
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppTheme.background,
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: actionColor.withValues(alpha: 0.3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(
-                  'ORDER DIRECTIVE: ${blueprint.action.replaceAll('_', ' ')}',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    color: actionColor,
-                    letterSpacing: 0.4,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                'R:R ${blueprint.riskRewardRatio}',
-                style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.textSecondary),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            decoration: BoxDecoration(
-              color: AppTheme.surface,
-              borderRadius: BorderRadius.circular(2),
-              border: Border.all(color: AppTheme.borderSubtle),
-            ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _buildBlueprintCol('ENTRY', blueprint.recommendedEntry.toStringAsFixed(digits), AppTheme.textPrimary),
-                  const SizedBox(width: 14),
-                  _buildBlueprintCol('STOP LOSS', blueprint.stopLoss.toStringAsFixed(digits), AppTheme.downRed),
-                  const SizedBox(width: 14),
-                  _buildBlueprintCol('TP1 (1:1.5)', blueprint.takeProfit1.toStringAsFixed(digits), AppTheme.upGreen),
-                  const SizedBox(width: 14),
-                  _buildBlueprintCol('TP2 (RUNNER)', blueprint.takeProfit2.toStringAsFixed(digits), AppTheme.upGreen),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            blueprint.executionRule,
-            style: const TextStyle(
-              fontSize: 9.5,
-              fontWeight: FontWeight.w500,
-              color: AppTheme.textSecondary,
-              height: 1.3,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBlueprintCol(String label, String val, Color color) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: const TextStyle(fontSize: 7.5, fontWeight: FontWeight.w700, color: AppTheme.textMuted)),
-        const SizedBox(height: 1.5),
-        Text(val, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: color)),
-      ],
-    );
-  }
-
-  Widget _buildSpikeDetectionCard(PairImpactAnalysisModel active) {
-    final spike = active.spikeAnalysis;
-    if (spike == null) return const SizedBox.shrink();
-
-    final isBullish = spike.spikeDirection.contains('BULL');
-    final dirColor = isBullish ? AppTheme.upGreen : (spike.spikeDirection.contains('BEAR') ? AppTheme.downRed : AppTheme.textMuted);
-
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppTheme.background,
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: AppTheme.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Flexible(
-                child: Text(
-                  'VOLATILITY & DISPLACEMENT',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.textSecondary,
-                    letterSpacing: 0.4,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                '±${spike.estimatedVolatilityPips.toStringAsFixed(1)} PIPS',
-                style: TextStyle(
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w700,
-                  color: dirColor,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            spike.spikeStatus,
-            style: const TextStyle(fontSize: 9.5, color: AppTheme.textSecondary),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildKeyLevelItem(String label, dynamic val) {
-    final strVal = val != null ? val.toString() : '--';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: const TextStyle(fontSize: 8, color: AppTheme.textMuted, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 1.5),
-        Text(strVal, style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppTheme.textPrimary)),
-      ],
-    );
-  }
+  const _BiasResult({
+    required this.currencyDir,
+    required this.xauBias,
+    required this.summary,
+    required this.isXauSell,
+  });
 }
