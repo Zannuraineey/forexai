@@ -1,5 +1,10 @@
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
+import pytest
+
+from app.schemas.notification import DeviceRegistrationRequest
 from app.schemas.rbp import MSNRKeyLevelType, RBPVariant
+from app.services.notifications.notification_service import NotificationService
 from app.services.rbp.rbp_engine import RBPEngine, _Bar
 
 
@@ -102,3 +107,54 @@ def test_4r4_bearish_rejection_with_15m_bo():
     assert r4r.signal is not None
     assert r4r.signal.action == "SELL"
     assert r4r.signal.bo_timeframe == "15M BO"
+
+
+@pytest.mark.asyncio
+async def test_rbp_fcm_and_telegram_notifications(db_session):
+    svc = NotificationService(db_session)
+    await svc.register_device(
+        DeviceRegistrationRequest(
+            fcm_token="rbp-device-token-1",
+            device_platform="android",
+            user_id=1,
+        )
+    )
+
+    with patch(
+        "app.services.notifications.telegram_service.TelegramNotifier.send_message",
+        new=AsyncMock(return_value=True),
+    ) as mock_tg:
+        # Stage 1: Key Level Rejected (DRD)
+        n1 = await svc.dispatch_rbp_alert(
+            symbol="EURUSD",
+            stage="KEY_LEVEL_REJECTED",
+            variant="DRD",
+            direction="BULLISH",
+            key_level_type="V_SHAPE",
+            key_level_price=1.0820,
+            ltf_bo_options=["4H BO", "2H BO"],
+        )
+        assert n1 is not None
+        assert "KEY LEVEL REJECTED" in n1.title
+        assert "DRD" in n1.title
+        assert n1.payload["type"] == "RBP_KEY_LEVEL_REJECTED"
+        assert n1.payload["telegram_sent"] is True
+
+        # Stage 2: BO Formed -> Reminds user which model (DRD / WRW / 4R4) formed BO
+        n2 = await svc.dispatch_rbp_alert(
+            symbol="EURUSD",
+            stage="BO_FORMED",
+            variant="DRD",
+            direction="BULLISH",
+            key_level_type="V_SHAPE",
+            key_level_price=1.0820,
+            bo_timeframe="4H BO",
+            bo_level=1.0895,
+        )
+        assert n2 is not None
+        assert "BO FORMED" in n2.title
+        assert "DRD" in n2.title
+        assert "4H BO" in n2.title
+        assert "Reminder: DRD" in n2.body
+        assert n2.payload["type"] == "RBP_BO_FORMED"
+        assert mock_tg.await_count == 2

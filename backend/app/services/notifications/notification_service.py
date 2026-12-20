@@ -629,6 +629,161 @@ class NotificationService:
         logger.info(f"Dispatched daily briefing notification {notification_record.id} to {len(devices)} device(s).")
         return NotificationRead.model_validate(notification_record)
 
+    async def dispatch_rbp_alert(
+        self,
+        symbol: str,
+        stage: str,  # "KEY_LEVEL_REJECTED" or "BO_FORMED"
+        variant: str,  # "WRW", "DRD", "4R4"
+        direction: str,  # "BULLISH" or "BEARISH"
+        key_level_type: str,
+        key_level_price: float,
+        bo_timeframe: Optional[str] = None,
+        bo_level: Optional[float] = None,
+        ltf_bo_options: Optional[List[str]] = None,
+        cooldown_minutes: int = 60,
+        user_id: int = 1,
+    ) -> Optional[NotificationRead]:
+        """
+        Dispatches two-stage RBP alerts to BOTH FCM Push and Telegram Bot:
+          1. KEY_LEVEL_REJECTED: When HTF candle rejects QM / V_SHAPE / A_SHAPE / RBS / SBR
+          2. BO_FORMED: When LTF Breakout forms, reminding which model (WRW / DRD / 4R4) formed BO
+        """
+        from app.services.notifications.telegram_service import TelegramNotifier
+
+        sym = symbol.upper()
+        var_upper = variant.upper()
+        now = datetime.now(timezone.utc)
+
+        variant_names = {
+            "WRW": "Weekly Rejected Weekly",
+            "DRD": "Daily Rejected Daily",
+            "4R4": "4H Rejected 4H",
+        }
+        var_desc = variant_names.get(var_upper, var_upper)
+
+        if stage == "KEY_LEVEL_REJECTED":
+            opts = " or ".join(ltf_bo_options or []) or "LTF BO"
+            title = f"🔔 RBP KEY LEVEL REJECTED: {sym} [{var_upper}]"
+            body = (
+                f"{var_upper} ({var_desc}) rejected {key_level_type} @ {key_level_price:.4f} "
+                f"({direction}). Monitoring for {opts}."
+            )
+            event_type = "RBP_KEY_LEVEL_REJECTED"
+        else:
+            bo_tf = bo_timeframe or "BO"
+            bo_lvl_str = f" @ {bo_level:.4f}" if bo_level is not None else ""
+            action = "BUY" if direction.upper() == "BULLISH" else "SELL"
+            title = f"🚀 RBP BO FORMED [{var_upper} • {bo_tf}]: {sym} ({action})"
+            body = (
+                f"Reminder: {var_upper} ({var_desc}) formed {bo_tf}{bo_lvl_str} "
+                f"after rejecting {key_level_type} ({key_level_price:.4f}). Watching for Pullback."
+            )
+            event_type = "RBP_BO_FORMED"
+
+        payload = {
+            "type": event_type,
+            "symbol": sym,
+            "variant": var_upper,
+            "direction": direction.upper(),
+            "key_level_type": key_level_type,
+            "key_level_price": str(key_level_price),
+            "bo_timeframe": str(bo_timeframe or ""),
+            "bo_level": str(bo_level or ""),
+            "timestamp_utc": now.isoformat(),
+        }
+
+        # Deduplication check
+        cooldown_threshold = now - timedelta(minutes=cooldown_minutes)
+        dedup_stmt = (
+            select(Notification)
+            .where(
+                Notification.user_id == user_id,
+                Notification.created_at >= cooldown_threshold,
+            )
+            .order_by(desc(Notification.created_at))
+        )
+        recent_res = await self.db.execute(dedup_stmt)
+        for notif in recent_res.scalars().all():
+            p = notif.payload or {}
+            if (
+                p.get("type") == event_type
+                and p.get("symbol") == sym
+                and p.get("variant") == var_upper
+                and p.get("direction") == direction.upper()
+                and p.get("bo_timeframe") == str(bo_timeframe or "")
+            ):
+                logger.debug("Duplicate RBP alert suppressed: %s %s %s", sym, var_upper, event_type)
+                return None
+
+        # 1. Dispatch FCM Push
+        dev_stmt = select(Device).where(Device.user_id == user_id)
+        dev_res = await self.db.execute(dev_stmt)
+        devices = dev_res.scalars().all()
+
+        fb_app = _get_firebase_app()
+        sent_count = 0
+        if fb_app and devices:
+            android_config = messaging.AndroidConfig(
+                priority="high",
+                notification=messaging.AndroidNotification(
+                    sound="default",
+                    priority="max",
+                    default_vibrate_timings=True,
+                    channel_id="forex_ai_alerts",
+                    icon="ic_stat_notification",
+                    color="#10B981" if direction.upper() == "BULLISH" else "#EF4444",
+                ),
+            )
+            for dev in devices:
+                try:
+                    msg = messaging.Message(
+                        notification=messaging.Notification(title=title, body=body),
+                        data={k: str(v) for k, v in payload.items()},
+                        android=android_config,
+                        token=dev.fcm_token,
+                    )
+                    messaging.send(msg)
+                    sent_count += 1
+                except Exception as e:
+                    logger.warning("Failed to deliver RBP FCM push to device %s: %s", dev.id, e)
+
+        # 2. Dispatch Telegram Bot Alert
+        tg_sent = await TelegramNotifier.send_message(title=title, body=body)
+        payload["telegram_sent"] = tg_sent
+
+        status_val = (
+            "SENT"
+            if ((devices and sent_count > 0) or tg_sent)
+            else ("SENT_SIMULATED" if devices else "PENDING_NO_DEVICES")
+        )
+
+        notif_rec = Notification(
+            analysis_id=None,
+            user_id=user_id,
+            channel="fcm+telegram" if tg_sent else "fcm",
+            title=title,
+            body=body,
+            payload=payload,
+            sent_at=now if (devices or tg_sent) else None,
+            status=status_val,
+            created_at=now,
+        )
+        self.db.add(notif_rec)
+        await self.db.commit()
+        await self.db.refresh(notif_rec)
+
+        logger.info(
+            "Dispatched RBP notification %s [%s %s %s] (FCM=%s/%s, Telegram=%s)",
+            notif_rec.id,
+            sym,
+            var_upper,
+            event_type,
+            sent_count,
+            len(devices),
+            tg_sent,
+        )
+        return NotificationRead.model_validate(notif_rec)
+
     async def get_notifications(
         self,
         user_id: int = 1,

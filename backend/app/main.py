@@ -9,6 +9,7 @@ from app.api import api_router
 from app.services.market_data import get_market_data_provider, IngestionWorker
 from app.services.notifications import get_economic_event_worker
 from app.services.daily_profile.profile_monitor_worker import get_daily_profile_worker
+from app.services.rbp.rbp_monitor_worker import get_rbp_worker
 
 ingestion_worker: IngestionWorker | None = None
 
@@ -35,10 +36,16 @@ async def lifespan(app: FastAPI):
         profile_worker = get_daily_profile_worker()
         await profile_worker.start()
 
+        # Monitor all added instruments for RBP (Key Level Rejected + BO Formed) -> FCM + Telegram
+        rbp_worker = get_rbp_worker()
+        await rbp_worker.start()
+
     yield
 
     # Shutdown
     logger.info("Initiating graceful shutdown...")
+    rbp_worker = get_rbp_worker()
+    await rbp_worker.stop()
     profile_worker = get_daily_profile_worker()
     await profile_worker.stop()
     event_worker = get_economic_event_worker()

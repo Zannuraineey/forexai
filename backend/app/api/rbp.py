@@ -1,4 +1,4 @@
-from typing import List
+from typing import Any, Dict, List
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,8 +8,21 @@ from app.models.instrument import Instrument
 from app.schemas.rbp import RBPAnalysisResponse
 from app.services.market_data.catalog import DEFAULT_WATCHLIST
 from app.services.rbp.rbp_engine import RBPEngine
+from app.services.rbp.rbp_monitor_worker import get_rbp_worker
 
 router = APIRouter(prefix="/rbp", tags=["RBP (Rejected Breakout & Pullback)"])
+
+
+@router.get("/monitor/status")
+async def get_rbp_monitor_status() -> Dict[str, Any]:
+    """Returns live status of the RBP FCM + Telegram monitor worker."""
+    return get_rbp_worker().status
+
+
+@router.post("/monitor/scan")
+async def trigger_rbp_monitor_scan() -> Dict[str, Any]:
+    """Triggers an immediate RBP scan across all added/active instruments."""
+    return await get_rbp_worker().scan_once()
 
 
 @router.get("/{symbol}", response_model=RBPAnalysisResponse)

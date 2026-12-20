@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     WORKER_INITIAL_BACKOFF_SECONDS: float = 1.0
     WORKER_MAX_BACKOFF_SECONDS: float = 60.0
 
+    # Telegram Bot Notifications
+    TELEGRAM_BOT_TOKEN: str = Field(default="")
+    TELEGRAM_CHAT_ID: str = Field(default="")
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

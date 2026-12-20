@@ -246,7 +246,7 @@ class RBPEngine:
                             zone_low=round(ll.low, 5),
                             touches=1,
                             freshness="FRESH",
-                            label="QML • use CE",
+                            label="QM • Quasimodo Level",
                         )
                     )
 
@@ -272,7 +272,7 @@ class RBPEngine:
                             zone_low=round(min(h1.open, h1.close), 5),
                             touches=1,
                             freshness="FRESH",
-                            label="QML • use CE",
+                            label="QM • Quasimodo Level",
                         )
                     )
 
@@ -492,7 +492,7 @@ class RBPEngine:
                         summary=(
                             f"{variant.value}: {htf_tf.upper()} rejected {rejected_lv.level_type.value} "
                             f"({rejected_lv.price:.2f}) + {confirmed_bo.timeframe.upper()} BO confirmed. "
-                            f"Pullback to QML CE @ {entry:.2f}."
+                            f"Monitoring pullback ({action})."
                         ),
                     )
                     if best_signal is None or (sig_status == "SIGNAL_READY" and best_signal.status != "SIGNAL_READY"):

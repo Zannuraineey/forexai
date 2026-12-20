@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/rbp_model.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/catalog_bottom_sheet.dart';
 
 class RbpScreen extends StatefulWidget {
   final String initialSymbol;
@@ -48,7 +49,7 @@ class _RbpScreenState extends State<RbpScreen> {
       _errorMessage = null;
     });
     try {
-      final active = await ApiService.getActiveSymbols();
+      final active = await ApiService.getActiveSymbols(forceRefresh: true);
       if (mounted && active.isNotEmpty) {
         _symbols = active;
         if (!_symbols.contains(_selectedSymbol)) {
@@ -57,6 +58,38 @@ class _RbpScreenState extends State<RbpScreen> {
       }
     } catch (_) {}
     await _loadRbp();
+  }
+
+  Future<void> _refreshActiveSymbols() async {
+    try {
+      final active = await ApiService.getActiveSymbols(forceRefresh: true);
+      if (mounted && active.isNotEmpty) {
+        final previous = _selectedSymbol;
+        setState(() {
+          _symbols = active;
+          if (!_symbols.contains(_selectedSymbol)) {
+            _selectedSymbol = _symbols.first;
+          }
+        });
+        if (_selectedSymbol != previous) {
+          await _loadRbp();
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _showCatalogModal() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.background,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => CatalogBottomSheet(
+        onToggled: () => _refreshActiveSymbols(),
+      ),
+    );
   }
 
   Future<void> _loadRbp({bool silent = false}) async {
@@ -98,6 +131,11 @@ class _RbpScreenState extends State<RbpScreen> {
       appBar: AppBar(
         title: const Text('RBP • Rejected Breakout'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.add_rounded, size: 22),
+            tooltip: 'Add / Toggle Pairs',
+            onPressed: _showCatalogModal,
+          ),
           if (widget.onOpenChart != null)
             IconButton(
               icon: const Icon(Icons.candlestick_chart_outlined, size: 20),
@@ -106,7 +144,7 @@ class _RbpScreenState extends State<RbpScreen> {
             ),
           IconButton(
             icon: const Icon(Icons.refresh_rounded, size: 20),
-            onPressed: () => _loadRbp(),
+            onPressed: () => _initAndLoad(),
           ),
         ],
       ),
@@ -130,10 +168,6 @@ class _RbpScreenState extends State<RbpScreen> {
                 ),
               )
             else if (_analysis != null) ...[
-              if (_analysis!.activeSignal != null) ...[
-                _buildActiveSignalCard(_analysis!.activeSignal!),
-                const SizedBox(height: 16),
-              ],
               _buildSectionTitle('MULTI-TIMEFRAME RBP MODELS'),
               const SizedBox(height: 8),
               ..._analysis!.variants.map(_buildVariantCard),
@@ -154,9 +188,23 @@ class _RbpScreenState extends State<RbpScreen> {
       height: 36,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        itemCount: _symbols.length,
+        itemCount: _symbols.length + 1,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, idx) {
+          if (idx == _symbols.length) {
+            return ActionChip(
+              avatar: const Icon(Icons.add_rounded, size: 16, color: AppTheme.accent),
+              label: const Text('Add / Manage'),
+              backgroundColor: AppTheme.surfaceSubtle,
+              side: const BorderSide(color: AppTheme.border),
+              labelStyle: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.accent,
+              ),
+              onPressed: _showCatalogModal,
+            );
+          }
           final sym = _symbols[idx];
           final selected = sym == _selectedSymbol;
           return ChoiceChip(
@@ -196,11 +244,15 @@ class _RbpScreenState extends State<RbpScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
-                'RBP = Rejected Breakout & Pullback',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+              const Expanded(
+                child: Text(
+                  'RBP = Rejected Breakout & Pullback',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              if (_analysis != null)
+              if (_analysis != null) ...[
+                const SizedBox(width: 8),
                 Text(
                   '${_analysis!.symbol} · ${_fmtPrice(_analysis!.currentPrice)}',
                   style: const TextStyle(
@@ -210,11 +262,12 @@ class _RbpScreenState extends State<RbpScreen> {
                     color: AppTheme.accent,
                   ),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 6),
           const Text(
-            'WRW (1D BO)  ·  DRD (4H / 2H BO)  ·  4R4 (1H / 15m BO)\nKey Levels: QM (use CE), V Shape, A Shape, RBS, SBR',
+            'WRW (1D BO)  ·  DRD (4H / 2H BO)  ·  4R4 (1H / 15m BO)\nKey Levels: QM, V Shape, A Shape, RBS, SBR',
             style: TextStyle(fontSize: 11, color: AppTheme.textMuted, height: 1.4),
           ),
         ],
@@ -232,76 +285,6 @@ class _RbpScreenState extends State<RbpScreen> {
         border: Border.all(color: AppTheme.downRed.withValues(alpha: 0.4)),
       ),
       child: Text(_errorMessage!, style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
-    );
-  }
-
-  Widget _buildActiveSignalCard(RBPSignalSetup sig) {
-    final isBuy = sig.action.toUpperCase() == 'BUY';
-    final color = isBuy ? AppTheme.upGreen : AppTheme.downRed;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.55)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: color,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  '${sig.action} · ${sig.variant}',
-                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '${sig.boTimeframe} · ${sig.keyLevelType}',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
-              ),
-              const Spacer(),
-              Text(
-                sig.status == 'SIGNAL_READY' ? 'READY' : 'PULLBACK',
-                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(sig.summary, style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary, height: 1.35)),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              _metricCell('ENTRY (CE)', _fmtPrice(sig.entryPrice), AppTheme.textPrimary),
-              _metricCell('SL', _fmtPrice(sig.stopLoss), AppTheme.downRed),
-              _metricCell('TP1', _fmtPrice(sig.tp1), AppTheme.upGreen),
-              _metricCell('TP2 EXT', _fmtPrice(sig.tp2Extreme), AppTheme.upGreen),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _metricCell(String label, String value, Color valColor) {
-    return Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: const TextStyle(fontSize: 10, color: AppTheme.textMuted, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            style: TextStyle(fontFamily: 'monospace', fontSize: 12, fontWeight: FontWeight.w700, color: valColor),
-          ),
-        ],
-      ),
     );
   }
 
@@ -374,8 +357,8 @@ class _RbpScreenState extends State<RbpScreen> {
           _stepRow(
             done: v.signal != null,
             text: v.signal != null
-                ? '3. Pullback QML CE @ ${_fmtPrice(v.signal!.entryPrice)} · SL ${_fmtPrice(v.signal!.stopLoss)} · TP1 ${_fmtPrice(v.signal!.tp1)} · TP2 ${_fmtPrice(v.signal!.tp2Extreme)}'
-                : '3. Pullback Entry (QML • use CE) after BO',
+                ? '3. Pullback detected after ${v.signal!.boTimeframe} (${v.signal!.action})'
+                : '3. Pullback after Break of Structure (BO)',
           ),
           if (v.boChecks.isNotEmpty) ...[
             const SizedBox(height: 8),
