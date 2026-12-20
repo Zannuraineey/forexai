@@ -37,13 +37,12 @@ class _NewsScreenState extends State<NewsScreen> {
   List<BreakingNewsItemModel> _breakingNews = [];
   String? _selectedEventId;
 
-  // Filters: default to user's core trio (USD, CAD, AUD)
+  // Filters: default to user's core trio (USD, CAD, AUD) and ALL impacts so nothing is hidden
   String _selectedCurrencyFilter = 'USD_CAD_AUD';
-  String _selectedImpactFilter = 'HIGH_MED';
+  String _selectedImpactFilter = 'ALL';
 
-  // CME FedWatch Tool Confluence state (adjustable dynamically by user)
-  // Left side (e.g. 17.3%) vs Right side (e.g. 82.7% USD Bullish / Hike)
-  double _fedWatchRightPct = 82.7;
+  // Live CME FedWatch data from backend (ZQ=F 30-Day Fed Funds Futures)
+  Map<String, dynamic>? _fedWatchData;
 
   static const String _cmeFedWatchUrl =
       'https://www.cmegroup.com/markets/interest-rates/cme-fedwatch-tool.html';
@@ -84,19 +83,23 @@ class _NewsScreenState extends State<NewsScreen> {
     });
 
     try {
-      final futures = await Future.wait([
-        ApiService.getDxyMetrics().then<DXYMetricsModel?>((v) => v).catchError((_) => null),
-        ApiService.getEconomicEvents(forceRefresh: forceRefresh)
-            .catchError((_) => <EconomicEventModel>[]),
-        ApiService.getBreakingNews(forceRefresh: forceRefresh)
-            .catchError((_) => <BreakingNewsItemModel>[]),
-      ]);
+      final eventsFuture = ApiService.getEconomicEvents(forceRefresh: forceRefresh)
+          .catchError((_) => <EconomicEventModel>[]);
+      final dxyFuture = ApiService.getDxyMetrics().then<DXYMetricsModel?>((v) => v).catchError((_) => null);
+      final newsFuture = ApiService.getBreakingNews(forceRefresh: forceRefresh)
+          .catchError((_) => <BreakingNewsItemModel>[]);
+      final fwFuture = ApiService.getFedWatchData(forceRefresh: forceRefresh)
+          .then<Map<String, dynamic>?>((v) => v)
+          .catchError((_) => null);
+
+      final futures = await Future.wait([dxyFuture, eventsFuture, newsFuture, fwFuture]);
 
       if (mounted) {
         setState(() {
           _dxyMetrics = futures[0] as DXYMetricsModel?;
           _allEvents = futures[1] as List<EconomicEventModel>;
           _breakingNews = futures[2] as List<BreakingNewsItemModel>;
+          _fedWatchData = futures[3] as Map<String, dynamic>?;
           final filtered = _filteredEvents;
           if (filtered.isNotEmpty &&
               (_selectedEventId == null || !filtered.any((e) => e.id == _selectedEventId))) {
@@ -104,6 +107,9 @@ class _NewsScreenState extends State<NewsScreen> {
           }
           _isLoading = false;
         });
+        if (_selectedEventId != null) {
+          _refreshFedWatchComparison(_selectedEventId!);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -113,6 +119,15 @@ class _NewsScreenState extends State<NewsScreen> {
         });
       }
     }
+  }
+
+  Future<void> _refreshFedWatchComparison(String eventId) async {
+    try {
+      final fw = await ApiService.getFedWatchData(eventId: eventId);
+      if (mounted) {
+        setState(() => _fedWatchData = fw);
+      }
+    } catch (_) {}
   }
 
   List<EconomicEventModel> get _filteredEvents {
@@ -427,28 +442,23 @@ class _NewsScreenState extends State<NewsScreen> {
   }
 
   Widget _buildCmeFedWatchCard(EconomicEventModel? activeEv) {
-    final leftPct = 100.0 - _fedWatchRightPct;
-    final rightBullishUsd = _fedWatchRightPct >= 50.0;
-    final fedBiasColor = rightBullishUsd ? AppTheme.downRed : AppTheme.upGreen;
-    final fedBiasText = rightBullishUsd
-        ? 'USD BULLISH (${_fedWatchRightPct.toStringAsFixed(1)}%) → XAUUSD BEARISH'
-        : 'USD BEARISH (${leftPct.toStringAsFixed(1)}%) → XAUUSD BULLISH';
+    final isLive = _fedWatchData?['is_live'] == true;
+    final leftPct = (_fedWatchData?['left_pct'] as num?)?.toDouble();
+    final rightPct = (_fedWatchData?['right_pct'] as num?)?.toDouble();
+    final leftLabel = (_fedWatchData?['left_label'] ?? 'Left').toString();
+    final rightLabel = (_fedWatchData?['right_label'] ?? 'Right').toString();
+    final comparison = _fedWatchData?['comparison'] as Map<String, dynamic>?;
+    final verdict = comparison?['verdict']?.toString();
+    final combinedBias = (comparison?['combined_xauusd_bias'] ?? _fedWatchData?['xauusd_bias'] ?? 'NEUTRAL').toString();
+    final status = (comparison?['status'] ?? '').toString();
 
-    // Combine with selected USD event Forecast vs Previous if available
-    String? combinedVerdict;
-    Color verdictColor = fedBiasColor;
-    if (activeEv != null && activeEv.currency.toUpperCase() == 'USD') {
-      final evBias = _evaluateEventBias(activeEv);
-      if (evBias.isXauSell == true && rightBullishUsd) {
-        combinedVerdict = 'CONFLUENCE: USD Forecast ↑ + FedWatch Right ${_fedWatchRightPct.toStringAsFixed(1)}% → XAUUSD SELL';
-        verdictColor = AppTheme.downRed;
-      } else if (evBias.isXauSell == false && !rightBullishUsd) {
-        combinedVerdict = 'CONFLUENCE: USD Forecast ↓ + FedWatch Left ${leftPct.toStringAsFixed(1)}% → XAUUSD BUY';
-        verdictColor = AppTheme.upGreen;
-      } else if (evBias.isXauSell != null) {
-        combinedVerdict = 'MIXED: Forex Factory (${evBias.xauBias}) vs FedWatch — Wait for Technical Confirmation';
-        verdictColor = const Color(0xFFF59E0B);
-      }
+    Color verdictColor = AppTheme.textSecondary;
+    if (combinedBias == 'BEARISH') {
+      verdictColor = AppTheme.downRed;
+    } else if (combinedBias == 'BULLISH') {
+      verdictColor = AppTheme.upGreen;
+    } else if (status == 'MIXED_CONFLICT') {
+      verdictColor = const Color(0xFFF59E0B);
     }
 
     return Container(
@@ -465,7 +475,7 @@ class _NewsScreenState extends State<NewsScreen> {
             children: [
               const Expanded(
                 child: Text(
-                  'CME FEDWATCH CONFLUENCE',
+                  'CME FEDWATCH LIVE CONFLUENCE',
                   style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.textMuted, letterSpacing: 0.6),
                 ),
               ),
@@ -492,57 +502,65 @@ class _NewsScreenState extends State<NewsScreen> {
             ],
           ),
           const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Left (No Change): ${leftPct.toStringAsFixed(1)}%',
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.textSecondary),
-              ),
-              Text(
-                'Right (Hike / USD+): ${_fedWatchRightPct.toStringAsFixed(1)}%',
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
-              ),
-            ],
-          ),
-          Slider(
-            value: _fedWatchRightPct,
-            min: 0,
-            max: 100,
-            divisions: 1000,
-            activeColor: AppTheme.accent,
-            inactiveColor: AppTheme.surfaceSubtle,
-            onChanged: (v) => setState(() => _fedWatchRightPct = double.parse(v.toStringAsFixed(1))),
-          ),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              color: fedBiasColor.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: fedBiasColor.withValues(alpha: 0.4)),
+          if (isLive && leftPct != null && rightPct != null) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Left ($leftLabel): ${leftPct.toStringAsFixed(1)}%',
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, fontWeight: FontWeight.w600, color: AppTheme.textSecondary),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Right ($rightLabel): ${rightPct.toStringAsFixed(1)}%',
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 10.5, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
             ),
-            child: Text(
-              fedBiasText,
-              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: fedBiasColor),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: leftPct.round().clamp(1, 99),
+                    child: Container(height: 8, color: AppTheme.upGreen.withValues(alpha: 0.75)),
+                  ),
+                  Expanded(
+                    flex: rightPct.round().clamp(1, 99),
+                    child: Container(height: 8, color: AppTheme.downRed.withValues(alpha: 0.85)),
+                  ),
+                ],
+              ),
             ),
-          ),
-          if (combinedVerdict != null) ...[
             const SizedBox(height: 8),
+          ] else ...[
+            Text(
+              _fedWatchData?['summary']?.toString() ?? 'Loading live CME 30-Day Fed Funds Futures (ZQ=F)...',
+              style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (verdict != null && verdict.isNotEmpty)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
-                color: verdictColor.withValues(alpha: 0.14),
+                color: verdictColor.withValues(alpha: 0.13),
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: verdictColor.withValues(alpha: 0.5)),
+                border: Border.all(color: verdictColor.withValues(alpha: 0.45)),
               ),
               child: Text(
-                combinedVerdict,
-                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: verdictColor),
+                verdict,
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: verdictColor, height: 1.35),
               ),
             ),
-          ],
           if (widget.onSelectInstrumentForAnalysis != null) ...[
             const SizedBox(height: 8),
             Align(
@@ -685,7 +703,10 @@ class _NewsScreenState extends State<NewsScreen> {
               : (bias.isXauSell == false ? AppTheme.upGreen : AppTheme.textSecondary);
 
           return InkWell(
-            onTap: () => setState(() => _selectedEventId = ev.id),
+            onTap: () {
+              setState(() => _selectedEventId = ev.id);
+              _refreshFedWatchComparison(ev.id);
+            },
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(

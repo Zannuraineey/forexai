@@ -338,6 +338,19 @@ class ApiService {
     throw Exception('Failed to fetch breaking news: ${response.statusCode}');
   }
 
+  static Future<Map<String, dynamic>> getFedWatchData({String? eventId, bool forceRefresh = false}) async {
+    var path = '/api/v1/news/fedwatch';
+    if (eventId != null && eventId.isNotEmpty) {
+      path += '?event_id=${Uri.encodeComponent(eventId)}';
+    }
+    return _dedupedGet<Map<String, dynamic>>(
+      path,
+      (json) => json as Map<String, dynamic>,
+      ttl: const Duration(seconds: 30),
+      forceRefresh: forceRefresh,
+    );
+  }
+
   static Future<DXYMetricsModel> getDxyMetrics() async {
     final response = await _get('/api/v1/news/dxy');
     if (response.statusCode == 200) {

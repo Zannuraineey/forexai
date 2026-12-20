@@ -17,6 +17,7 @@ from app.services.news import (
     EconomicCalendarService,
     NewsIntelligenceEngine,
 )
+from app.services.news.fedwatch_service import FedWatchService
 
 router = APIRouter(prefix="/news", tags=["News Intelligence & DXY"])
 
@@ -78,6 +79,25 @@ async def get_news_intelligence(
     engine = NewsIntelligenceEngine(db)
     req = NewsIntelligenceRequest(event_id=event_id)
     return await engine.generate_intelligence_report(req)
+
+
+@router.get("/fedwatch")
+async def get_live_fedwatch(event_id: Optional[str] = Query(None, description="Optional event ID to compare against")):
+    """
+    Returns live CME 30-Day Fed Funds Futures (ZQ=F) implied Left/Right probabilities
+    and compares them against the selected Forex Factory event (no guessing).
+    """
+    fw = await FedWatchService.get_live_fedwatch()
+    event = None
+    if event_id:
+        cal_svc = EconomicCalendarService()
+        await cal_svc.get_all_events_async()
+        event = cal_svc.get_event_by_id(event_id)
+    comparison = FedWatchService.compare_with_event(fw, event)
+    return {
+        **fw,
+        "comparison": comparison,
+    }
 
 @router.post("/intelligence/evaluate", response_model=NewsIntelligenceReport)
 async def evaluate_news_intelligence(
