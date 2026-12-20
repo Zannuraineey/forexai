@@ -29,6 +29,84 @@ class DailyProfileEngine:
     def _get_utc_now() -> datetime:
         return datetime.now(timezone.utc)
 
+    @staticmethod
+    def _detect_ltf_confirmation(
+        ny_candles: List[Any],
+        direction: str,
+    ) -> Tuple[bool, str, Optional[float]]:
+        """
+        Checks NY lower-timeframe (15m / 5m) candles for Market Structure Shift (MSS)
+        and/or Breakout (BO) + Pullback after a London High/Low sweep.
+        Returns (confirmed, reason, structural_invalidation_or_entry).
+        """
+        if len(ny_candles) < 4:
+            return False, "Awaiting 15m/5m MSS or BO structure", None
+
+        if direction == "BEARISH":
+            # Find the sweep high candle inside NY
+            sweep_idx = max(range(len(ny_candles)), key=lambda i: float(ny_candles[i].high))
+            pre_bars = ny_candles[max(0, sweep_idx - 4):sweep_idx + 1]
+            post_bars = ny_candles[sweep_idx:]
+            if len(post_bars) < 2:
+                return False, "NY swept high — waiting for 15m/5m MSS/BO close below swing low", None
+
+            # Structural swing low formed leading into the sweep
+            swing_low = min(float(b.low) for b in pre_bars)
+            mss_bars = [b for b in post_bars[1:] if float(b.close) < swing_low]
+            if not mss_bars:
+                return False, f"NY swept high — awaiting 15m/5m BO+MSS close < {swing_low:.2f}", None
+
+            mss_bar = mss_bars[-1]
+            # Check if price pulled back slightly or displaced cleanly
+            latest_close = float(ny_candles[-1].close)
+            pulled_back = latest_close >= float(mss_bar.close)
+            label = "15m/5m BO+MSS + Pullback" if pulled_back else "15m/5m BO+MSS Confirmed"
+            return True, label, swing_low
+        else:
+            sweep_idx = min(range(len(ny_candles)), key=lambda i: float(ny_candles[i].low))
+            pre_bars = ny_candles[max(0, sweep_idx - 4):sweep_idx + 1]
+            post_bars = ny_candles[sweep_idx:]
+            if len(post_bars) < 2:
+                return False, "NY swept low — waiting for 15m/5m MSS/BO close above swing high", None
+
+            swing_high = max(float(b.high) for b in pre_bars)
+            mss_bars = [b for b in post_bars[1:] if float(b.close) > swing_high]
+            if not mss_bars:
+                return False, f"NY swept low — awaiting 15m/5m BO+MSS close > {swing_high:.2f}", None
+
+            mss_bar = mss_bars[-1]
+            latest_close = float(ny_candles[-1].close)
+            pulled_back = latest_close <= float(mss_bar.close)
+            label = "15m/5m BO+MSS + Pullback" if pulled_back else "15m/5m BO+MSS Confirmed"
+            return True, label, swing_high
+
+    @staticmethod
+    def _compute_targets_and_rr(
+        action: str,
+        entry: float,
+        sl: float,
+        candidates: List[float],
+        min_rr: float = 1.5,
+    ) -> Tuple[float, float, float]:
+        """
+        Ensures TP1 is at least 1.2R away from entry (never a 24-pt scalp on a 1100-pt SL)
+        and returns genuine (tp1, tp2, rr).
+        """
+        risk = max(abs(entry - sl), 1e-6)
+        if action == "SELL":
+            valid = sorted([c for c in candidates if entry - c >= risk * 1.2], reverse=True)
+            tp1 = round(valid[0], 5) if valid else round(entry - risk * 2.0, 5)
+            deeper = [c for c in valid if c < tp1 - risk * 0.5]
+            tp2 = round(deeper[0], 5) if deeper else round(tp1 - risk * 1.5, 5)
+            rr = round((entry - tp1) / risk, 2)
+        else:
+            valid = sorted([c for c in candidates if c - entry >= risk * 1.2])
+            tp1 = round(valid[0], 5) if valid else round(entry + risk * 2.0, 5)
+            deeper = [c for c in valid if c > tp1 + risk * 0.5]
+            tp2 = round(deeper[0], 5) if deeper else round(tp1 + risk * 1.5, 5)
+            rr = round((tp1 - entry) / risk, 2)
+        return tp1, tp2, max(rr, min_rr if rr >= min_rr else rr)
+
     @classmethod
     def evaluate_profile(
         cls,
@@ -168,180 +246,192 @@ class DailyProfileEngine:
             london_swept_ah = l_high > a_high
 
             # SCENARIO 1: NEW YORK REVERSAL (Images 1 & 6)
+            ny_swept_london_high = has_ny and (ny_box.high > l_high)
+            ny_swept_london_low = has_ny and (ny_box.low < l_low)
+
             if has_ny:
                 ny_h, ny_l = ny_box.high, ny_box.low
 
                 # Case 1A: Bearish New York Reversal (Image 1)
-                # London expanded upward. NY pushed above London High and is now rejecting downwards!
-                if london_bullish_run and (ny_h > l_high) and (current_price < l_high):
+                if london_bullish_run and ny_swept_london_high and (current_price < l_high):
+                    ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(ny_candles, "BEARISH")
                     p_type = DailyProfileType.NY_REVERSAL_BEARISH
-                    p_title = "New York Reversal (Bearish)"
-                    p_phase = ProfilePhase.DISTRIBUTION
-                    summary = (
-                        f"Daily Profile: New York Reversal! London expanded bullishly to {l_high:.2f}. "
-                        f"New York spiked above London High to {ny_h:.2f} (sweeping Buy-Side Liquidity) "
-                        f"and violently rejected back down to {current_price:.2f}. Expecting expansion towards London Low and Asia Low."
-                    )
-                    sl = round(ny_h + sl_buffer, 5)
-                    tp1 = round(l_low, 5)
-                    tp2 = round(a_low, 5)
-                    rr = round(abs(current_price - tp1) / max(abs(sl - current_price), 0.0001), 2)
-                    signal = ProfileSignal(
-                        action="SELL",
-                        entry_price=round(current_price, 5),
-                        stop_loss=sl,
-                        take_profit_1=tp1,
-                        take_profit_2=tp2,
-                        risk_reward=max(rr, 2.0),
-                        confidence=92,
-                        grade="Grade A+",
-                        trigger_rule="NY Sweep of London High + Bearish Displacement",
-                        invalidation=f"Close above NY High {ny_h:.2f}",
-                    )
+                    if ltf_ok:
+                        p_title = "New York Reversal (Bearish)"
+                        p_phase = ProfilePhase.DISTRIBUTION
+                        sl = round(ny_h + sl_buffer, 5)
+                        tp1, tp2, rr = cls._compute_targets_and_rr("SELL", current_price, sl, [l_low, a_low])
+                        summary = (
+                            f"NY Swept London High ({l_high:.2f} → {ny_h:.2f}) & confirmed {ltf_reason}. "
+                            f"Bearish reversal targeting {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
+                        )
+                        if rr >= 1.2:
+                            signal = ProfileSignal(
+                                action="SELL",
+                                entry_price=round(current_price, 5),
+                                stop_loss=sl,
+                                take_profit_1=tp1,
+                                take_profit_2=tp2,
+                                risk_reward=rr,
+                                confidence=92,
+                                grade="Grade A+",
+                                trigger_rule=f"NY Sweep of London High + {ltf_reason}",
+                                invalidation=f"Close above NY High {ny_h:.2f}",
+                            )
+                    else:
+                        p_title = "NY Swept London High (Awaiting 15m/5m MSS/BO)"
+                        p_phase = ProfilePhase.MANIPULATION
+                        summary = f"NY swept London High ({ny_h:.2f}). {ltf_reason}."
 
                 # Case 1B: Bullish New York Reversal (Image 6)
-                # London expanded downward. NY pushed below London Low and is now rejecting upwards!
-                elif london_bearish_run and (ny_l < l_low) and (current_price > l_low):
+                elif london_bearish_run and ny_swept_london_low and (current_price > l_low):
+                    ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(ny_candles, "BULLISH")
                     p_type = DailyProfileType.NY_REVERSAL_BULLISH
-                    p_title = "New York Reversal (Bullish)"
-                    p_phase = ProfilePhase.DISTRIBUTION
-                    summary = (
-                        f"Daily Profile: New York Reversal! London sold off to {l_low:.2f}. "
-                        f"New York purged below London Low to {ny_l:.2f} (sweeping Sell-Side Liquidity) "
-                        f"and violently rejected back up to {current_price:.2f}. Expecting expansion towards London High and Asia High."
-                    )
-                    sl = round(ny_l - sl_buffer, 5)
-                    tp1 = round(l_high, 5)
-                    tp2 = round(a_high, 5)
-                    rr = round(abs(tp1 - current_price) / max(abs(current_price - sl), 0.0001), 2)
-                    signal = ProfileSignal(
-                        action="BUY",
-                        entry_price=round(current_price, 5),
-                        stop_loss=sl,
-                        take_profit_1=tp1,
-                        take_profit_2=tp2,
-                        risk_reward=max(rr, 2.0),
-                        confidence=92,
-                        grade="Grade A+",
-                        trigger_rule="NY Sweep of London Low + Bullish Displacement",
-                        invalidation=f"Close below NY Low {ny_l:.2f}",
-                    )
+                    if ltf_ok:
+                        p_title = "New York Reversal (Bullish)"
+                        p_phase = ProfilePhase.DISTRIBUTION
+                        sl = round(ny_l - sl_buffer, 5)
+                        tp1, tp2, rr = cls._compute_targets_and_rr("BUY", current_price, sl, [l_high, a_high])
+                        summary = (
+                            f"NY Swept London Low ({l_low:.2f} → {ny_l:.2f}) & confirmed {ltf_reason}. "
+                            f"Bullish reversal targeting {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
+                        )
+                        if rr >= 1.2:
+                            signal = ProfileSignal(
+                                action="BUY",
+                                entry_price=round(current_price, 5),
+                                stop_loss=sl,
+                                take_profit_1=tp1,
+                                take_profit_2=tp2,
+                                risk_reward=rr,
+                                confidence=92,
+                                grade="Grade A+",
+                                trigger_rule=f"NY Sweep of London Low + {ltf_reason}",
+                                invalidation=f"Close below NY Low {ny_l:.2f}",
+                            )
+                    else:
+                        p_title = "NY Swept London Low (Awaiting 15m/5m MSS/BO)"
+                        p_phase = ProfilePhase.MANIPULATION
+                        summary = f"NY swept London Low ({ny_l:.2f}). {ltf_reason}."
 
                 # SCENARIO 2: NEW YORK MANIPULATION (Images 2, 3, 4, 5)
-                # Asia and London were largely consolidating. NY does the Judas swing sweep!
                 elif not london_bullish_run and not london_bearish_run:
-                    # Case 2A: Bearish NY Manipulation (Images 2 & 3)
+                    # Case 2A: Bearish NY Manipulation
                     if (ny_h > max(a_high, l_high)) and (current_price < max(a_high, l_high)):
+                        ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(ny_candles, "BEARISH")
                         p_type = DailyProfileType.NY_MANIPULATION_BEARISH
-                        p_title = "New York Manipulation (Bearish)"
                         p_phase = ProfilePhase.MANIPULATION
-                        summary = (
-                            f"Daily Profile: New York Manipulation! Asia and London consolidated in range. "
-                            f"New York spiked to {ny_h:.2f} sweeping both Asian and London highs. "
-                            f"Immediate rejection back down confirms Judas Swing manipulation. Targeting session lows."
-                        )
-                        sl = round(ny_h + sl_buffer, 5)
-                        tp1 = round(l_low, 5)
-                        tp2 = round(a_low, 5)
-                        rr = round(abs(current_price - tp1) / max(abs(sl - current_price), 0.0001), 2)
-                        signal = ProfileSignal(
-                            action="SELL",
-                            entry_price=round(current_price, 5),
-                            stop_loss=sl,
-                            take_profit_1=tp1,
-                            take_profit_2=tp2,
-                            risk_reward=max(rr, 2.2),
-                            confidence=89,
-                            grade="Grade A",
-                            trigger_rule="New York Judas Spike above London/Asia Range",
-                            invalidation=f"Close above NY High {ny_h:.2f}",
-                        )
+                        if ltf_ok:
+                            p_title = "New York Manipulation (Bearish)"
+                            sl = round(ny_h + sl_buffer, 5)
+                            tp1, tp2, rr = cls._compute_targets_and_rr("SELL", current_price, sl, [l_low, a_low])
+                            summary = (
+                                f"NY Manipulation swept London/Asia High ({ny_h:.2f}) + {ltf_reason}. "
+                                f"Targeting {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
+                            )
+                            if rr >= 1.2:
+                                signal = ProfileSignal(
+                                    action="SELL",
+                                    entry_price=round(current_price, 5),
+                                    stop_loss=sl,
+                                    take_profit_1=tp1,
+                                    take_profit_2=tp2,
+                                    risk_reward=rr,
+                                    confidence=89,
+                                    grade="Grade A",
+                                    trigger_rule=f"NY Judas Sweep + {ltf_reason}",
+                                    invalidation=f"Close above NY High {ny_h:.2f}",
+                                )
+                        else:
+                            p_title = "NY Swept High (Awaiting 15m/5m MSS/BO)"
+                            summary = f"NY spiked above London/Asia High ({ny_h:.2f}). {ltf_reason}."
 
-                    # Case 2B: Bullish NY Manipulation (Images 4 & 5)
+                    # Case 2B: Bullish NY Manipulation
                     elif (ny_l < min(a_low, l_low)) and (current_price > min(a_low, l_low)):
+                        ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(ny_candles, "BULLISH")
                         p_type = DailyProfileType.NY_MANIPULATION_BULLISH
-                        p_title = "New York Manipulation (Bullish)"
                         p_phase = ProfilePhase.MANIPULATION
-                        summary = (
-                            f"Daily Profile: New York Manipulation! Asia and London consolidated in range. "
-                            f"New York spiked to {ny_l:.2f} sweeping both Asian and London lows. "
-                            f"Immediate bounce back up confirms Judas Swing manipulation. Targeting session highs."
-                        )
-                        sl = round(ny_l - sl_buffer, 5)
-                        tp1 = round(l_high, 5)
-                        tp2 = round(a_high, 5)
-                        rr = round(abs(tp1 - current_price) / max(abs(current_price - sl), 0.0001), 2)
+                        if ltf_ok:
+                            p_title = "New York Manipulation (Bullish)"
+                            sl = round(ny_l - sl_buffer, 5)
+                            tp1, tp2, rr = cls._compute_targets_and_rr("BUY", current_price, sl, [l_high, a_high])
+                            summary = (
+                                f"NY Manipulation swept London/Asia Low ({ny_l:.2f}) + {ltf_reason}. "
+                                f"Targeting {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
+                            )
+                            if rr >= 1.2:
+                                signal = ProfileSignal(
+                                    action="BUY",
+                                    entry_price=round(current_price, 5),
+                                    stop_loss=sl,
+                                    take_profit_1=tp1,
+                                    take_profit_2=tp2,
+                                    risk_reward=rr,
+                                    confidence=89,
+                                    grade="Grade A",
+                                    trigger_rule=f"NY Judas Sweep + {ltf_reason}",
+                                    invalidation=f"Close below NY Low {ny_l:.2f}",
+                                )
+                        else:
+                            p_title = "NY Swept Low (Awaiting 15m/5m MSS/BO)"
+                            summary = f"NY spiked below London/Asia Low ({ny_l:.2f}). {ltf_reason}."
+
+            # SCENARIO 3: LONDON MANIPULATION → NEW YORK CONTINUATION (Images 7 & 8)
+            # Only fire London continuation if NY has NOT swept the opposing London extreme
+            if p_type == DailyProfileType.ACCUMULATION_IN_PROGRESS:
+                if london_swept_al and (l_cl > a_mid) and not ny_swept_london_high:
+                    p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BULLISH
+                    p_title = "London Manipulation → NY Continuation (Bullish)"
+                    p_phase = ProfilePhase.CONTINUATION if is_ny_active else ProfilePhase.DISPLACEMENT
+                    sl = round(l_low - sl_buffer, 5)
+                    tp1, tp2, rr = cls._compute_targets_and_rr(
+                        "BUY", current_price, sl, [l_high, l_high + (l_high - l_low) * 0.618]
+                    )
+                    summary = (
+                        f"Daily Profile: London Manipulation into NY Continuation! "
+                        f"London swept Asia Low ({l_low:.2f}) and rallied. "
+                        f"Targeting {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
+                    )
+                    if rr >= 1.2:
                         signal = ProfileSignal(
                             action="BUY",
                             entry_price=round(current_price, 5),
                             stop_loss=sl,
                             take_profit_1=tp1,
                             take_profit_2=tp2,
-                            risk_reward=max(rr, 2.2),
-                            confidence=89,
-                            grade="Grade A",
-                            trigger_rule="New York Judas Spike below London/Asia Range",
-                            invalidation=f"Close below NY Low {ny_l:.2f}",
+                            risk_reward=rr,
+                            confidence=94,
+                            grade="Grade A+",
+                            trigger_rule="London Judas Low Swept Asia + NY Retracement Continuation",
+                            invalidation=f"Break below London Low {l_low:.2f}",
                         )
 
-            # SCENARIO 3: LONDON MANIPULATION → NEW YORK CONTINUATION (Images 7 & 8)
-            # If New York hasn't triggered a reversal, check for Continuation of London's manipulation!
-            if p_type == DailyProfileType.ACCUMULATION_IN_PROGRESS:
-                # Case 3A: Bullish London Manipulation, NY Continuation (Image 7)
-                # London swept Asia Low and displaced upward through Asia High.
-                if london_swept_al and (l_cl > a_mid):
-                    p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BULLISH
-                    p_title = "London Manipulation → NY Continuation (Bullish)"
-                    p_phase = ProfilePhase.CONTINUATION if is_ny_active else ProfilePhase.DISPLACEMENT
-                    summary = (
-                        f"Daily Profile: London Manipulation into New York Continuation! "
-                        f"London executed Judas swing to {l_low:.2f} (swept Asia Low), established Low of the Day, "
-                        f"and rallied strongly. New York provides pullback continuation to higher liquidity."
-                    )
-                    sl = round(l_low - sl_buffer, 5)
-                    tp1 = round(l_high, 5)
-                    tp2 = round(l_high + (l_high - l_low) * 0.618, 5)
-                    rr = round(abs(tp1 - current_price) / max(abs(current_price - sl), 0.0001), 2)
-                    signal = ProfileSignal(
-                        action="BUY",
-                        entry_price=round(current_price, 5),
-                        stop_loss=sl,
-                        take_profit_1=tp1,
-                        take_profit_2=tp2,
-                        risk_reward=max(rr, 2.5),
-                        confidence=94,
-                        grade="Grade A+",
-                        trigger_rule="London Judas Low Swept Asia + NY Retracement Continuation",
-                        invalidation=f"Break below London Low {l_low:.2f}",
-                    )
-
-                # Case 3B: Bearish London Manipulation, NY Continuation (Image 8)
-                # London swept Asia High and displaced downward through Asia Low.
-                elif london_swept_ah and (l_cl < a_mid):
+                elif london_swept_ah and (l_cl < a_mid) and not ny_swept_london_low:
                     p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BEARISH
                     p_title = "London Manipulation → NY Continuation (Bearish)"
                     p_phase = ProfilePhase.CONTINUATION if is_ny_active else ProfilePhase.DISPLACEMENT
-                    summary = (
-                        f"Daily Profile: London Manipulation into New York Continuation! "
-                        f"London executed Judas swing to {l_high:.2f} (swept Asia High), established High of the Day, "
-                        f"and sold off strongly. New York provides pullback continuation to lower liquidity."
-                    )
                     sl = round(l_high + sl_buffer, 5)
-                    tp1 = round(l_low, 5)
-                    tp2 = round(l_low - (l_high - l_low) * 0.618, 5)
-                    rr = round(abs(current_price - tp1) / max(abs(sl - current_price), 0.0001), 2)
-                    signal = ProfileSignal(
-                        action="SELL",
-                        entry_price=round(current_price, 5),
-                        stop_loss=sl,
-                        take_profit_1=tp1,
-                        take_profit_2=tp2,
-                        risk_reward=max(rr, 2.5),
-                        confidence=94,
-                        grade="Grade A+",
-                        trigger_rule="London Judas High Swept Asia + NY Retracement Continuation",
-                        invalidation=f"Break above London High {l_high:.2f}",
+                    tp1, tp2, rr = cls._compute_targets_and_rr(
+                        "SELL", current_price, sl, [l_low, l_low - (l_high - l_low) * 0.618]
                     )
+                    summary = (
+                        f"Daily Profile: London Manipulation into NY Continuation! "
+                        f"London swept Asia High ({l_high:.2f}) and sold off. "
+                        f"Targeting {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
+                    )
+                    if rr >= 1.2:
+                        signal = ProfileSignal(
+                            action="SELL",
+                            entry_price=round(current_price, 5),
+                            stop_loss=sl,
+                            take_profit_1=tp1,
+                            take_profit_2=tp2,
+                            risk_reward=rr,
+                            confidence=94,
+                            grade="Grade A+",
+                            trigger_rule="London Judas High Swept Asia + NY Retracement Continuation",
+                            invalidation=f"Break above London High {l_high:.2f}",
+                        )
 
         # Fallback if no specific trigger yet
         if p_type == DailyProfileType.ACCUMULATION_IN_PROGRESS:

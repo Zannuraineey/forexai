@@ -49,7 +49,7 @@ class _RbpScreenState extends State<RbpScreen> {
       _errorMessage = null;
     });
     try {
-      final active = await ApiService.getActiveSymbols(forceRefresh: true);
+      final active = await ApiService.getRbpActiveSymbols(forceRefresh: true);
       if (mounted && active.isNotEmpty) {
         _symbols = active;
         if (!_symbols.contains(_selectedSymbol)) {
@@ -62,7 +62,7 @@ class _RbpScreenState extends State<RbpScreen> {
 
   Future<void> _refreshActiveSymbols() async {
     try {
-      final active = await ApiService.getActiveSymbols(forceRefresh: true);
+      final active = await ApiService.getRbpActiveSymbols(forceRefresh: true);
       if (mounted && active.isNotEmpty) {
         final previous = _selectedSymbol;
         setState(() {
@@ -87,6 +87,7 @@ class _RbpScreenState extends State<RbpScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => CatalogBottomSheet(
+        rbpMode: true,
         onToggled: () => _refreshActiveSymbols(),
       ),
     );

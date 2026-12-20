@@ -12,6 +12,7 @@ class Instrument(Base):
     quote_asset: Mapped[str] = mapped_column(String(10), nullable=False)
     pip_size: Mapped[float] = mapped_column(Numeric(10, 6), nullable=False, default=0.0001)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    rbp_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

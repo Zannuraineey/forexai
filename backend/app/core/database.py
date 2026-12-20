@@ -90,6 +90,7 @@ async def _seed_default_watchlist() -> None:
                         quote_asset=info["quote_asset"],
                         pip_size=info["pip_size"],
                         is_active=True,
+                        rbp_active=True,
                     )
                 )
                 logger.info(f"Seeded default watchlist instrument: {sym}")
@@ -111,6 +112,11 @@ async def init_db() -> None:
                 await conn.execute(text("ALTER TABLE analysis_results ADD COLUMN trade_setup JSON"))
             except Exception:
                 pass  # Column already exists or table freshly created
+            try:
+                from sqlalchemy import text
+                await conn.execute(text("ALTER TABLE instruments ADD COLUMN rbp_active BOOLEAN DEFAULT FALSE"))
+            except Exception:
+                pass
         logger.info(f"Database tables initialized successfully using {engine.url.drivername}.")
         await _seed_default_watchlist()
     except Exception as exc:
@@ -127,6 +133,11 @@ async def init_db() -> None:
                 try:
                     from sqlalchemy import text
                     await conn.execute(text("ALTER TABLE analysis_results ADD COLUMN trade_setup JSON"))
+                except Exception:
+                    pass
+                try:
+                    from sqlalchemy import text
+                    await conn.execute(text("ALTER TABLE instruments ADD COLUMN rbp_active BOOLEAN DEFAULT FALSE"))
                 except Exception:
                     pass
             logger.info("Local SQLite database initialized and ready at ./forex_ai.db.")

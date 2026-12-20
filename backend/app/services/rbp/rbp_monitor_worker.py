@@ -71,7 +71,7 @@ class RBPMonitorWorker:
         symbols_scanned = 0
 
         async with async_session_factory() as db:
-            stmt = select(Instrument).where(Instrument.is_active == True)
+            stmt = select(Instrument).where(Instrument.rbp_active == True)
             res = await db.execute(stmt)
             instruments = list(res.scalars().all())
 
@@ -80,14 +80,20 @@ class RBPMonitorWorker:
                     info = CATALOG_BY_SYMBOL.get(sym)
                     if not info:
                         continue
-                    inst = Instrument(
-                        symbol=sym,
-                        base_asset=info["base_asset"],
-                        quote_asset=info["quote_asset"],
-                        pip_size=info["pip_size"],
-                        is_active=True,
-                    )
-                    db.add(inst)
+                    existing_res = await db.execute(select(Instrument).where(Instrument.symbol == sym))
+                    inst = existing_res.scalar_one_or_none()
+                    if inst is None:
+                        inst = Instrument(
+                            symbol=sym,
+                            base_asset=info["base_asset"],
+                            quote_asset=info["quote_asset"],
+                            pip_size=info["pip_size"],
+                            is_active=True,
+                            rbp_active=True,
+                        )
+                        db.add(inst)
+                    else:
+                        inst.rbp_active = True
                     instruments.append(inst)
                 await db.commit()
 

@@ -4,8 +4,13 @@ import '../theme/app_theme.dart';
 
 class CatalogBottomSheet extends StatefulWidget {
   final VoidCallback onToggled;
+  final bool rbpMode;
 
-  const CatalogBottomSheet({super.key, required this.onToggled});
+  const CatalogBottomSheet({
+    super.key,
+    required this.onToggled,
+    this.rbpMode = false,
+  });
 
   @override
   State<CatalogBottomSheet> createState() => _CatalogBottomSheetState();
@@ -44,7 +49,9 @@ class _CatalogBottomSheetState extends State<CatalogBottomSheet> {
   Future<void> _fetchCatalog() async {
     setState(() => _isLoading = true);
     try {
-      final res = await ApiService.getInstrumentCatalog();
+      final res = widget.rbpMode
+          ? await ApiService.getRbpCatalog()
+          : await ApiService.getInstrumentCatalog();
       if (mounted) {
         setState(() {
           _items = res['items'] ?? [];
@@ -60,7 +67,11 @@ class _CatalogBottomSheetState extends State<CatalogBottomSheet> {
 
   Future<void> _toggle(String symbol) async {
     try {
-      await ApiService.toggleInstrument(symbol);
+      if (widget.rbpMode) {
+        await ApiService.toggleRbpInstrument(symbol);
+      } else {
+        await ApiService.toggleInstrument(symbol);
+      }
       await _fetchCatalog();
       widget.onToggled();
     } catch (e) {
@@ -137,17 +148,19 @@ class _CatalogBottomSheetState extends State<CatalogBottomSheet> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Instrument Catalog',
-                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        widget.rbpMode ? 'RBP Instrument Catalog' : 'Instrument Catalog',
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                       ),
                       Text(
-                        'Toggle instruments to monitor Daily Profiles & receive alerts',
-                        style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                        widget.rbpMode
+                            ? 'Toggle independent pairs for RBP scanning & alerts'
+                            : 'Toggle instruments to monitor Markets & receive alerts',
+                        style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ],

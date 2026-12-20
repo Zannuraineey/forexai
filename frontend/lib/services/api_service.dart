@@ -512,6 +512,38 @@ class ApiService {
   }
 
   // ─── 7. RBP (Rejected Breakout & Pullback) ───────────────────────────────
+  static Future<Map<String, dynamic>> getRbpCatalog([String? category]) async {
+    var url = '/api/v1/rbp/catalog';
+    if (category != null) url += '?category=$category';
+    final response = await _get(url);
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception('Failed to fetch RBP catalog: ${response.statusCode}');
+  }
+
+  static Future<Map<String, dynamic>> toggleRbpInstrument(String symbol) async {
+    final response = await _post('/api/v1/rbp/instruments/${symbol.toUpperCase()}/toggle');
+    if (response.statusCode == 200) {
+      invalidateCache();
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception('Failed to toggle RBP instrument: ${response.statusCode}');
+  }
+
+  static Future<List<String>> getRbpActiveSymbols({bool forceRefresh = false}) async {
+    try {
+      return await _dedupedGet<List<String>>(
+        '/api/v1/rbp/instruments',
+        (json) => (json as List<dynamic>).map((e) => e['symbol'].toString()).toList(),
+        ttl: const Duration(seconds: 20),
+        forceRefresh: forceRefresh,
+      );
+    } catch (_) {
+      return ['XAUUSD', 'XAGUSD'];
+    }
+  }
+
   static Future<RBPAnalysisResponse> getRbpAnalysis(String symbol) async {
     return _dedupedGet<RBPAnalysisResponse>(
       '/api/v1/rbp/${symbol.toUpperCase()}',
