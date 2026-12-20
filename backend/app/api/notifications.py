@@ -93,3 +93,36 @@ async def test_notification_dispatch(
     cfg = NotificationService.DEFAULT_CONFIG.model_copy()
     cfg.cooldown_minutes = 0
     return await service.evaluate_and_dispatch(dummy_alert, user_id=1, config=cfg)
+
+
+@router.post("/notifications/test-telegram-topics")
+async def test_telegram_topics():
+    """
+    Sends a test message to both Telegram Forum Topics:
+      - RBP Signals (TELEGRAM_RBP_THREAD_ID)
+      - Daily Profile & News (TELEGRAM_PROFILE_THREAD_ID)
+    """
+    from app.services.notifications.telegram_service import TelegramNotifier
+
+    rbp_tid = TelegramNotifier.get_rbp_thread_id()
+    prof_tid = TelegramNotifier.get_profile_thread_id()
+
+    rbp_ok = await TelegramNotifier.send_html(
+        "🔔 <b>TEST • RBP SIGNALS PAGE</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"Routed to Topic Thread ID: <code>{rbp_tid}</code>",
+        thread_id=rbp_tid,
+    )
+    prof_ok = await TelegramNotifier.send_html(
+        "📈 <b>TEST • DAILY PROFILE &amp; NEWS PAGE</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"Routed to Topic Thread ID: <code>{prof_tid}</code>",
+        thread_id=prof_tid,
+    )
+    return {
+        "telegram_configured": TelegramNotifier.is_configured(),
+        "rbp_thread_id": rbp_tid,
+        "rbp_sent": rbp_ok,
+        "profile_thread_id": prof_tid,
+        "profile_sent": prof_ok,
+    }
