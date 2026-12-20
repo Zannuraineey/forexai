@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     # Telegram Bot Notifications
     TELEGRAM_BOT_TOKEN: str = Field(default="")
     TELEGRAM_CHAT_ID: str = Field(default="")
+    TELEGRAM_RBP_THREAD_ID: str = Field(default="")
+    TELEGRAM_PROFILE_THREAD_ID: str = Field(default="")
 
     model_config = SettingsConfigDict(
         env_file=".env",

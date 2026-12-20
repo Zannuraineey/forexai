@@ -312,11 +312,14 @@ class NotificationService:
                 except Exception as e:
                     logger.warning(f"Failed to deliver FCM push to device {dev.id}: {e}")
 
-        # 6. Dispatch to Telegram if structured signal
+        # 6. Dispatch to Telegram if structured signal (routes to Daily Profile & News topic)
         tg_sent = False
         if telegram_html:
             from app.services.notifications.telegram_service import TelegramNotifier
-            tg_sent = await TelegramNotifier.send_html(telegram_html)
+            tg_sent = await TelegramNotifier.send_html(
+                telegram_html,
+                thread_id=TelegramNotifier.get_profile_thread_id(),
+            )
             payload["telegram_sent"] = tg_sent
 
         status_val = (
@@ -809,8 +812,11 @@ class NotificationService:
                 except Exception as e:
                     logger.warning("Failed to deliver RBP FCM push to device %s: %s", dev.id, e)
 
-        # 2. Dispatch Telegram Bot Alert
-        tg_sent = await TelegramNotifier.send_html(tg_html)
+        # 2. Dispatch Telegram Bot Alert (routes to RBP Signals topic)
+        tg_sent = await TelegramNotifier.send_html(
+            tg_html,
+            thread_id=TelegramNotifier.get_rbp_thread_id(),
+        )
         payload["telegram_sent"] = tg_sent
 
         status_val = (

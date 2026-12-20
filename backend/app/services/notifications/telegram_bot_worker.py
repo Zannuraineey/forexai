@@ -94,22 +94,22 @@ class TelegramBotCommandWorker:
             self._task = None
         logger.info("TelegramBotCommandWorker stopped.")
 
-    async def _reply(self, chat_id: str, html_text: str) -> None:
+    async def _reply(self, chat_id: str, html_text: str, thread_id: Optional[int] = None) -> None:
         token = self._token()
         if not token:
             return
         url = f"https://api.telegram.org/bot{token}/sendMessage"
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": html_text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if thread_id is not None and chat_id.startswith("-"):
+            payload["message_thread_id"] = thread_id
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                await client.post(
-                    url,
-                    json={
-                        "chat_id": chat_id,
-                        "text": html_text,
-                        "parse_mode": "HTML",
-                        "disable_web_page_preview": True,
-                    },
-                )
+                await client.post(url, json=payload)
         except Exception as e:
             logger.warning("Telegram command reply failed: %s", e)
 
@@ -134,6 +134,7 @@ class TelegramBotCommandWorker:
                         msg = upd.get("message") or {}
                         text = (msg.get("text") or "").strip()
                         chat_id = str((msg.get("chat") or {}).get("id", ""))
+                        thread_id = msg.get("message_thread_id")
                         if not text.startswith("/") or not chat_id:
                             continue
                         allowed = self._allowed_chat_ids()
@@ -141,7 +142,7 @@ class TelegramBotCommandWorker:
                             continue
                         reply = await self.handle_command(text)
                         if reply:
-                            await self._reply(chat_id, reply)
+                            await self._reply(chat_id, reply, thread_id=thread_id)
                 else:
                     await asyncio.sleep(5)
             except asyncio.CancelledError:

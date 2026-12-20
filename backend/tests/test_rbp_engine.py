@@ -215,3 +215,51 @@ async def test_telegram_bot_commands_menu_and_handlers():
 
     status_msg = await worker.handle_command("/status")
     assert "RBP Monitor" in status_msg
+
+
+@pytest.mark.asyncio
+async def test_telegram_topic_thread_routing(db_session, monkeypatch):
+    from app.services.notifications.telegram_service import TelegramNotifier
+
+    monkeypatch.setenv("TELEGRAM_RBP_THREAD_ID", "4")
+    monkeypatch.setenv("TELEGRAM_PROFILE_THREAD_ID", "2")
+    assert TelegramNotifier.get_rbp_thread_id() == 4
+    assert TelegramNotifier.get_profile_thread_id() == 2
+
+    svc = NotificationService(db_session)
+    with patch(
+        "app.services.notifications.telegram_service.TelegramNotifier.send_html",
+        new=AsyncMock(return_value=True),
+    ) as mock_send:
+        await svc.dispatch_rbp_alert(
+            symbol="XAUUSD",
+            stage="KEY_LEVEL_REJECTED",
+            variant="DRD",
+            direction="BEARISH",
+            key_level_type="A_SHAPE",
+            key_level_price=3694.82,
+        )
+        assert mock_send.call_args.kwargs["thread_id"] == 4
+
+        await svc.evaluate_and_dispatch(
+            {
+                "symbol": "XAUUSD",
+                "timeframe": "15m",
+                "state": "VALID_SETUP",
+                "summary": "NY sweep confirmed",
+                "trade_setup": {
+                    "action": "SELL",
+                    "grade": "Grade A+",
+                    "entry_price": 3690.0,
+                    "stop_loss": 3700.0,
+                    "take_profit_1": 3670.0,
+                    "take_profit_2": 3650.0,
+                    "risk_reward": 2.0,
+                    "trigger_rule": "15m BO+MSS",
+                    "current_session": "NEW YORK",
+                    "profile_type": "NY_REVERSAL_BEARISH",
+                },
+            },
+            config=None,
+        )
+        assert mock_send.call_args.kwargs["thread_id"] == 2
