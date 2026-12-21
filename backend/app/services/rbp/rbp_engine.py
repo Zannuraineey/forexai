@@ -225,11 +225,13 @@ class RBPEngine:
                 )
 
         # Bullish QML: Low(L1) -> High(H1) -> Lower Low(LL) -> Break above H1
-        if len(v_troughs) >= 2 and len(a_peaks) >= 1:
-            for k in range(len(v_troughs) - 1):
-                i1, l1 = v_troughs[k]
-                i2, ll = v_troughs[k + 1]
-                mid_peaks = [p for p in a_peaks if i1 < p[0] < i2]
+        recent_v = v_troughs[-8:]
+        recent_a = a_peaks[-8:]
+        if len(recent_v) >= 2 and len(recent_a) >= 1:
+            for k in range(len(recent_v) - 1):
+                i1, l1 = recent_v[k]
+                i2, ll = recent_v[k + 1]
+                mid_peaks = [p for p in recent_a if i1 < p[0] < i2]
                 if not mid_peaks:
                     continue
                 _, h1 = max(mid_peaks, key=lambda x: x[1].high)
@@ -242,8 +244,8 @@ class RBPEngine:
                             timeframe=timeframe,
                             price=round(l1.close, 5),
                             ce_price=ce,
-                            zone_high=round(max(l1.open, l1.close), 5),
-                            zone_low=round(ll.low, 5),
+                            zone_high=round(min(l1.open, l1.close), 5),
+                            zone_low=round(l1.low, 5),
                             touches=1,
                             freshness="FRESH",
                             label="QM • Quasimodo Level",
@@ -251,11 +253,11 @@ class RBPEngine:
                     )
 
         # Bearish QML: High(H1) -> Low(L1) -> Higher High(HH) -> Break below L1
-        if len(a_peaks) >= 2 and len(v_troughs) >= 1:
-            for k in range(len(a_peaks) - 1):
-                i1, h1 = a_peaks[k]
-                i2, hh = a_peaks[k + 1]
-                mid_troughs = [t for t in v_troughs if i1 < t[0] < i2]
+        if len(recent_a) >= 2 and len(recent_v) >= 1:
+            for k in range(len(recent_a) - 1):
+                i1, h1 = recent_a[k]
+                i2, hh = recent_a[k + 1]
+                mid_troughs = [t for t in recent_v if i1 < t[0] < i2]
                 if not mid_troughs:
                     continue
                 _, l1 = min(mid_troughs, key=lambda x: x[1].low)
@@ -268,8 +270,8 @@ class RBPEngine:
                             timeframe=timeframe,
                             price=round(h1.close, 5),
                             ce_price=ce,
-                            zone_high=round(hh.high, 5),
-                            zone_low=round(min(h1.open, h1.close), 5),
+                            zone_high=round(h1.high, 5),
+                            zone_low=round(max(h1.open, h1.close), 5),
                             touches=1,
                             freshness="FRESH",
                             label="QM • Quasimodo Level",
@@ -319,31 +321,32 @@ class RBPEngine:
         if len(bars) < 2 or not key_levels:
             return False, None, None, None
 
-        priority = {
-            MSNRKeyLevelType.QM: 0,
-            MSNRKeyLevelType.RBS: 1,
-            MSNRKeyLevelType.SBR: 1,
-            MSNRKeyLevelType.V_SHAPE: 2,
-            MSNRKeyLevelType.A_SHAPE: 2,
-        }
-        sorted_levels = sorted(key_levels, key=lambda lv: priority.get(lv.level_type, 9))
+        fresh_rank = {"FRESH": 0, "TESTED": 1, "EXHAUSTED": 2}
+        matches: List[Tuple[Tuple[int, float], str, RBPKeyLevel, _Bar]] = []
 
         for bar in reversed(bars[-1:]):
-            for lv in sorted_levels:
+            lower_wick = min(bar.open, bar.close) - bar.low
+            upper_wick = bar.high - max(bar.open, bar.close)
+            total_range = max(bar.high - bar.low, 1e-9)
+
+            for lv in key_levels:
                 if lv.direction == "BULLISH":
                     swept_into = bar.low <= lv.zone_high
                     closed_above = bar.close >= lv.price or bar.close >= lv.ce_price
-                    lower_wick = min(bar.open, bar.close) - bar.low
-                    total_range = max(bar.high - bar.low, 1e-9)
                     if swept_into and closed_above and (lower_wick / total_range >= 0.25 or bar.close > bar.open):
-                        return True, "BULLISH", lv, bar
+                        dist = abs(bar.low - lv.price)
+                        matches.append(((fresh_rank.get(lv.freshness, 2), dist), "BULLISH", lv, bar))
                 else:
                     swept_into = bar.high >= lv.zone_low
                     closed_below = bar.close <= lv.price or bar.close <= lv.ce_price
-                    upper_wick = bar.high - max(bar.open, bar.close)
-                    total_range = max(bar.high - bar.low, 1e-9)
                     if swept_into and closed_below and (upper_wick / total_range >= 0.25 or bar.close < bar.open):
-                        return True, "BEARISH", lv, bar
+                        dist = abs(bar.high - lv.price)
+                        matches.append(((fresh_rank.get(lv.freshness, 2), dist), "BEARISH", lv, bar))
+
+        if matches:
+            matches.sort(key=lambda m: m[0])
+            _, direction, best_lv, best_bar = matches[0]
+            return True, direction, best_lv, best_bar
 
         return False, None, None, None
 
