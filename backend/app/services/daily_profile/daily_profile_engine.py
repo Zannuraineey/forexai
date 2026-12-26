@@ -1,7 +1,10 @@
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Dict, Any, Tuple
+from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+
+NY_TZ = ZoneInfo("America/New_York")
 
 from app.models.instrument import Instrument
 from app.models.candle import Candle
@@ -117,38 +120,63 @@ class DailyProfileEngine:
         now_utc: Optional[datetime] = None,
     ) -> DailyProfileResponse:
         now = now_utc or cls._get_utc_now()
-        hour = now.hour + now.minute / 60.0
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        now_ny = now.astimezone(NY_TZ)
+        ny_offset = now_ny.utcoffset()
+        offset_hours = int(ny_offset.total_seconds() // 3600) if ny_offset else -5
 
-        # Session active flags
+        # ICT Judas Swing & Session Windows (America/New_York DST-aware):
+        #   - NY Midnight Open: 00:00 NY time
+        #   - Judas Swing Window: 00:00–05:00 AM NY (London Open @ 03:00 AM NY)
+        #   - London: 03:00–08:00 NY | New York: 07:00–16:00 NY | Overlap: 07:00–11:00 NY
         is_asia_active = (0 <= now.hour < 7)
-        is_london_active = (7 <= now.hour < 13)
-        is_ny_active = (12 <= now.hour < 20)
-        is_overlap = (12 <= now.hour < 16)
+        is_judas_window = (0 <= now_ny.hour < 5)
+        is_london_active = (3 <= now_ny.hour < 8)
+        is_ny_active = (7 <= now_ny.hour < 16)
+        is_overlap = (7 <= now_ny.hour < 11)
+
+        lon_start_utc = (3 - offset_hours) % 24
+        lon_end_utc = (8 - offset_hours) % 24
+        ny_start_utc = (7 - offset_hours) % 24
+        ny_end_utc = (16 - offset_hours) % 24
 
         current_session_name = (
             "LONDON / NY OVERLAP" if is_overlap else
             "NEW YORK" if is_ny_active else
+            "LONDON (JUDAS SWING)" if (is_london_active and is_judas_window) else
             "LONDON" if is_london_active else
+            "ASIA (JUDAS WINDOW)" if (is_asia_active and is_judas_window) else
             "ASIA" if is_asia_active else "OFF_HOURS"
         )
 
-        # 1. Bucket today's candles into Asia, London (pre-NY), New York
-        # London range uses 07–12 UTC so NY Judas/reversal sweeps are not
-        # mixed into the London box (overlap hour 12 belongs to NY).
+        # 1. Bucket today's candles into Asia, London (03:00-07:00 NY pre-NY), New York (07:00-16:00 NY),
+        # and Judas Swing window (00:00-05:00 AM NY) + NY Midnight Open (00:00 NY).
         asia_candles = []
         london_candles = []
         ny_candles = []
+        judas_candles = []
+        ny_midnight_open: Optional[float] = None
 
         for c in candles_today:
             ts = getattr(c, "timestamp_utc", None)
             if not ts:
                 continue
-            h = ts.hour
-            if 0 <= h < 7:
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            ts_ny = ts.astimezone(NY_TZ)
+            h_utc = ts.hour
+            h_ny = ts_ny.hour
+
+            if 0 <= h_utc < 7:
                 asia_candles.append(c)
-            elif 7 <= h < 12:
+            if 0 <= h_ny < 5:
+                judas_candles.append(c)
+                if ny_midnight_open is None:
+                    ny_midnight_open = float(c.open)
+            if 3 <= h_ny < 7:
                 london_candles.append(c)
-            if 12 <= h < 20:
+            if 7 <= h_ny < 16:
                 ny_candles.append(c)
 
         # Helper to compute box stats
@@ -191,8 +219,8 @@ class DailyProfileEngine:
             )
 
         asia_box = build_box("ASIA", "Asian Accumulation", "amber", 0, 7, is_asia_active, asia_candles)
-        london_box = build_box("LONDON", "London Manipulation", "blue", 7, 13, is_london_active, london_candles)
-        ny_box = build_box("NEW_YORK", "New York Decisive", "green", 12, 20, is_ny_active, ny_candles)
+        london_box = build_box("LONDON", "London (03:00-08:00 NY)", "blue", lon_start_utc, lon_end_utc, is_london_active, london_candles)
+        ny_box = build_box("NEW_YORK", "New York (07:00-16:00 NY)", "green", ny_start_utc, ny_end_utc, is_ny_active, ny_candles)
 
         # 2. Check Inter-Session Sweeps
         if asia_box.high and asia_box.low and london_box.high and london_box.low:
@@ -213,6 +241,8 @@ class DailyProfileEngine:
 
         # Key levels dictionary for UI display
         key_levels: Dict[str, float] = {}
+        if ny_midnight_open is not None:
+            key_levels["NY Midnight Open (00:00 NY)"] = round(ny_midnight_open, 5)
         if asia_box.high: key_levels["Asia High (AH)"] = asia_box.high
         if asia_box.low: key_levels["Asia Low (AL)"] = asia_box.low
         if asia_box.equilibrium: key_levels["Asia Mid (50%)"] = asia_box.equilibrium
@@ -232,7 +262,80 @@ class DailyProfileEngine:
         has_london = bool(london_box.high and london_box.low)
         has_ny = bool(ny_box.high and ny_box.low)
 
-        sl_buffer = pip_size * 10  # 10 pips default buffer
+        sl_buffer = pip_size * 15  # 10–20 pips default SL buffer per ICT Judas Swing rules
+
+        # --- ICT JUDAS SWING (00:00–05:00 AM NY, peak 03:00–05:00 NY London Open) ---
+        # Bullish: false bearish move below NY Midnight Open (00:00 NY) + upward MSS
+        # Bearish: false bullish move above NY Midnight Open (00:00 NY) + downward MSS
+        if ny_midnight_open is not None and len(judas_candles) >= 4 and is_judas_window:
+            j_low = min(float(c.low) for c in judas_candles)
+            j_high = max(float(c.high) for c in judas_candles)
+            swept_below_midnight = j_low < ny_midnight_open
+            swept_above_midnight = j_high > ny_midnight_open
+
+            if swept_below_midnight and current_price > ny_midnight_open:
+                ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(judas_candles, "BULLISH")
+                p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BULLISH
+                if ltf_ok:
+                    p_title = "ICT Judas Swing (Bullish • 00:00-05:00 NY)"
+                    p_phase = ProfilePhase.DISPLACEMENT
+                    sl = round(j_low - sl_buffer, 5)
+                    tp1, tp2, rr = cls._compute_targets_and_rr(
+                        "BUY", current_price, sl, [j_high, asia_box.high or j_high]
+                    )
+                    summary = (
+                        f"ICT Judas Swing: False move below NY Midnight Open ({ny_midnight_open:.2f} → {j_low:.2f}) "
+                        f"during 00:00-05:00 NY + {ltf_reason}. Targeting {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
+                    )
+                    if rr >= 1.2:
+                        signal = ProfileSignal(
+                            action="BUY",
+                            entry_price=round(current_price, 5),
+                            stop_loss=sl,
+                            take_profit_1=tp1,
+                            take_profit_2=tp2,
+                            risk_reward=rr,
+                            confidence=93,
+                            grade="Grade A+",
+                            trigger_rule=f"Judas Swing below 00:00 NY Open + {ltf_reason}",
+                            invalidation=f"Break below Judas Low {j_low:.2f}",
+                        )
+                else:
+                    p_title = "Judas Swing Below 00:00 NY Open (Awaiting MSS)"
+                    p_phase = ProfilePhase.MANIPULATION
+                    summary = f"False move below NY Midnight Open ({ny_midnight_open:.2f}). {ltf_reason}."
+
+            elif swept_above_midnight and current_price < ny_midnight_open:
+                ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(judas_candles, "BEARISH")
+                p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BEARISH
+                if ltf_ok:
+                    p_title = "ICT Judas Swing (Bearish • 00:00-05:00 NY)"
+                    p_phase = ProfilePhase.DISPLACEMENT
+                    sl = round(j_high + sl_buffer, 5)
+                    tp1, tp2, rr = cls._compute_targets_and_rr(
+                        "SELL", current_price, sl, [j_low, asia_box.low or j_low]
+                    )
+                    summary = (
+                        f"ICT Judas Swing: False move above NY Midnight Open ({ny_midnight_open:.2f} → {j_high:.2f}) "
+                        f"during 00:00-05:00 NY + {ltf_reason}. Targeting {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
+                    )
+                    if rr >= 1.2:
+                        signal = ProfileSignal(
+                            action="SELL",
+                            entry_price=round(current_price, 5),
+                            stop_loss=sl,
+                            take_profit_1=tp1,
+                            take_profit_2=tp2,
+                            risk_reward=rr,
+                            confidence=93,
+                            grade="Grade A+",
+                            trigger_rule=f"Judas Swing above 00:00 NY Open + {ltf_reason}",
+                            invalidation=f"Break above Judas High {j_high:.2f}",
+                        )
+                else:
+                    p_title = "Judas Swing Above 00:00 NY Open (Awaiting MSS)"
+                    p_phase = ProfilePhase.MANIPULATION
+                    summary = f"False move above NY Midnight Open ({ny_midnight_open:.2f}). {ltf_reason}."
 
         # --- EVALUATION DURING/AFTER LONDON & NEW YORK ---
         if has_asia and has_london:

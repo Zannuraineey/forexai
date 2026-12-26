@@ -263,3 +263,35 @@ async def test_telegram_topic_thread_routing(db_session, monkeypatch):
             config=None,
         )
         assert mock_send.call_args.kwargs["thread_id"] == 2
+
+
+def test_ict_judas_swing_midnight_ny_open_and_london_window():
+    from app.services.daily_profile.daily_profile_engine import DailyProfileEngine
+
+    # 2026-12-21 09:00 UTC == 04:00 AM New York (EST, UTC-5) -> inside 03:00-05:00 NY Judas Window
+    ny_midnight_utc = datetime(2026, 12, 21, 5, 0, tzinfo=timezone.utc)  # 00:00 NY
+    # Candles: open at 2650 (00:00 NY), sweep down to 2635, then MSS above 2655!
+    bars = _make_bars(
+        [
+            (2650, 2654, 2648, 2651),  # 00:00 NY open = 2650
+            (2651, 2653, 2642, 2644),
+            (2644, 2646, 2635, 2640),  # Judas false bearish move below 2650
+            (2640, 2658, 2639, 2656),  # Bullish MSS above 2654
+            (2656, 2662, 2653, 2660),
+        ],
+        ny_midnight_utc,
+        step_hours=1,
+    )
+    now_utc = datetime(2026, 12, 21, 9, 15, tzinfo=timezone.utc)  # 04:15 AM NY
+    res = DailyProfileEngine.evaluate_profile(
+        symbol="XAUUSD",
+        candles_today=bars,
+        current_price=2660.0,
+        pip_size=0.01,
+        now_utc=now_utc,
+    )
+    assert "NY Midnight Open (00:00 NY)" in res.key_levels
+    assert res.key_levels["NY Midnight Open (00:00 NY)"] == 2650.0
+    assert res.signal is not None
+    assert res.signal.action == "BUY"
+    assert "00:00 NY Open" in res.signal.trigger_rule
