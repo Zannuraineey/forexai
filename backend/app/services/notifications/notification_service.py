@@ -855,6 +855,127 @@ class NotificationService:
         )
         return NotificationRead.model_validate(notif_rec)
 
+    async def dispatch_judas_false_move_alert(
+        self,
+        symbol: str,
+        profile_type: str,
+        profile_title: str,
+        summary: str,
+        current_session: str,
+        midnight_open: Optional[float] = None,
+        sweep_price: Optional[float] = None,
+        user_id: int = 1,
+    ) -> Optional[NotificationRead]:
+        """
+        Stage 1 Judas Swing / Manipulation alert:
+        Notifies FCM + Telegram as soon as a False Move (run above/below 00:00 NY Open
+        or session H/L sweep) forms, before MSS + FVG/OB entry triggers.
+        """
+        from app.services.notifications.telegram_service import TelegramNotifier
+        from zoneinfo import ZoneInfo
+
+        sym = symbol.upper()
+        now = datetime.now(timezone.utc)
+        now_ny = now.astimezone(ZoneInfo("America/New_York"))
+        day_key = now_ny.strftime("%Y-%m-%d")
+        dedup_key = f"JUDAS_FALSE_MOVE:{sym}:{profile_type}:{day_key}"
+
+        cutoff = now - timedelta(hours=12)
+        dedup_stmt = (
+            select(Notification)
+            .where(
+                Notification.user_id == user_id,
+                Notification.created_at >= cutoff,
+            )
+            .order_by(desc(Notification.created_at))
+        )
+        recent_res = await self.db.execute(dedup_stmt)
+        for n in recent_res.scalars().all():
+            if (n.payload or {}).get("dedup_key") == dedup_key:
+                return None
+
+        title = f"⚡ JUDAS FALSE MOVE • {sym}"
+        body = f"{profile_title} ({current_session}). {summary}"
+        import html as _html
+        open_str = f"<code>{midnight_open:.4f}</code>" if midnight_open is not None else "N/A"
+        sweep_str = f"<code>{sweep_price:.4f}</code>" if sweep_price is not None else "N/A"
+        tg_html = (
+            f"⚡ <b>JUDAS FALSE MOVE FORMED • {_html.escape(sym)}</b>\n"
+            f"━━━━━━━━━━━━━━━\n"
+            f"<b>Setup:</b> {_html.escape(profile_title)}\n"
+            f"<b>Session:</b> {_html.escape(current_session)}\n"
+            f"<b>00:00 NY Open:</b> {open_str} · <b>Sweep:</b> {sweep_str}\n"
+            f"<b>Next Step:</b> Watch 15m/5m/1m for MSS + FVG/OB Retrace\n"
+            f"<i>{now_ny.strftime('%Y-%m-%d %H:%M %Z')} • {now.strftime('%H:%M UTC')}</i>"
+        )
+
+        payload = {
+            "type": "JUDAS_FALSE_MOVE",
+            "dedup_key": dedup_key,
+            "symbol": sym,
+            "profile_type": profile_type,
+            "current_session": current_session,
+            "timestamp_utc": now.isoformat(),
+        }
+
+        dev_stmt = select(Device).where(Device.user_id == user_id)
+        dev_res = await self.db.execute(dev_stmt)
+        devices = dev_res.scalars().all()
+
+        fb_app = _get_firebase_app()
+        sent_count = 0
+        if fb_app and devices:
+            android_config = messaging.AndroidConfig(
+                priority="high",
+                notification=messaging.AndroidNotification(
+                    sound="default",
+                    priority="max",
+                    default_vibrate_timings=True,
+                    channel_id="forex_ai_alerts",
+                    icon="ic_stat_notification",
+                    color="#AB47BC",
+                ),
+            )
+            for dev in devices:
+                try:
+                    msg = messaging.Message(
+                        notification=messaging.Notification(title=title, body=body),
+                        data={k: str(v) for k, v in payload.items()},
+                        android=android_config,
+                        token=dev.fcm_token,
+                    )
+                    messaging.send(msg)
+                    sent_count += 1
+                except Exception as e:
+                    logger.warning("Failed to deliver Judas False Move FCM to device %s: %s", dev.id, e)
+
+        tg_sent = await TelegramNotifier.send_html(
+            tg_html,
+            thread_id=TelegramNotifier.get_profile_thread_id(),
+        )
+        payload["telegram_sent"] = tg_sent
+
+        status_val = (
+            "SENT"
+            if ((devices and sent_count > 0) or tg_sent)
+            else ("SENT_SIMULATED" if devices else "PENDING_NO_DEVICES")
+        )
+        notif_rec = Notification(
+            analysis_id=None,
+            user_id=user_id,
+            channel="fcm+telegram" if tg_sent else "fcm",
+            title=title,
+            body=body,
+            payload=payload,
+            sent_at=now if (devices or tg_sent) else None,
+            status=status_val,
+            created_at=now,
+        )
+        self.db.add(notif_rec)
+        await self.db.commit()
+        await self.db.refresh(notif_rec)
+        return NotificationRead.model_validate(notif_rec)
+
     async def dispatch_session_alarm(
         self,
         alarm_key: str,

@@ -17,6 +17,7 @@ NY_TZ = ZoneInfo("America/New_York")
 
 from app.core.database import async_session_factory
 from app.models.instrument import Instrument
+from app.schemas.daily_profile import ProfilePhase
 from app.services.daily_profile.daily_profile_engine import DailyProfileEngine
 from app.services.market_data.catalog import DEFAULT_WATCHLIST
 from app.services.notifications.notification_service import NotificationService
@@ -135,10 +136,36 @@ class DailyProfileMonitorWorker:
                     continue
 
                 signal = profile.signal
+                day_key = now.strftime("%Y-%m-%d")
+
+                # Stage 1: Notify as soon as a Judas False Move / Sweep forms (before MSS + FVG/OB entry)
+                if profile.profile_phase == ProfilePhase.MANIPULATION and (not signal or signal.action not in ("BUY", "SELL")):
+                    fm_key = f"FM:{sym}:{profile.profile_type.value}:{day_key}"
+                    if fm_key not in self._last_signal_keys:
+                        sweep_p = (
+                            profile.judas_low
+                            if "BULLISH" in profile.profile_type.value
+                            else profile.judas_high
+                        )
+                        try:
+                            fm_res = await notif.dispatch_judas_false_move_alert(
+                                symbol=sym,
+                                profile_type=profile.profile_type.value,
+                                profile_title=profile.profile_title,
+                                summary=profile.summary,
+                                current_session=profile.current_session,
+                                midnight_open=profile.midnight_open,
+                                sweep_price=sweep_p,
+                            )
+                            if fm_res:
+                                self._last_signal_keys.add(fm_key)
+                        except Exception as e:
+                            logger.warning("Failed to dispatch Judas False Move for %s: %s", sym, e)
+                    continue
+
                 if not signal or signal.action not in ("BUY", "SELL"):
                     continue
 
-                day_key = now.strftime("%Y-%m-%d")
                 signal_key = f"{sym}:{profile.profile_type.value}:{signal.action}:{day_key}"
                 if signal_key in self._last_signal_keys:
                     continue
