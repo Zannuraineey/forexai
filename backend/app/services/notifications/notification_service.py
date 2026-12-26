@@ -248,6 +248,9 @@ class NotificationService:
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             }
             import html as _html
+            from zoneinfo import ZoneInfo
+            now_utc = datetime.now(timezone.utc)
+            now_ny = now_utc.astimezone(ZoneInfo("America/New_York"))
             telegram_html = (
                 f"{icon} <b>{_html.escape(action)} SIGNAL • {_html.escape(symbol)}</b> ({_html.escape(grade)})\n"
                 f"━━━━━━━━━━━━━━━\n"
@@ -257,7 +260,7 @@ class NotificationService:
                 f"<b>TP1:</b> <code>{_html.escape(str(tp1_p))}</code>\n"
                 f"<b>TP2:</b> <code>{_html.escape(str(tp2_p))}</code>  (<b>{_html.escape(str(rr))}:1 R:R</b>)\n"
                 f"<b>Confirmation:</b> {_html.escape(rule or summary)}\n"
-                f"<i>{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}</i>"
+                f"<i>{now_ny.strftime('%Y-%m-%d %H:%M %Z')} • {now_utc.strftime('%H:%M UTC')}</i>"
             )
         elif not title:
             title = f"SIGNAL: {symbol} ({timeframe})"
@@ -850,6 +853,101 @@ class NotificationService:
             len(devices),
             tg_sent,
         )
+        return NotificationRead.model_validate(notif_rec)
+
+    async def dispatch_session_alarm(
+        self,
+        alarm_key: str,
+        title: str,
+        body: str,
+        tg_html: str,
+        symbols: Optional[List[str]] = None,
+        user_id: int = 1,
+    ) -> Optional[NotificationRead]:
+        """
+        Dispatches a session-open / Judas Swing alarm to FCM + Telegram
+        (deduplicated per day by alarm_key).
+        """
+        from app.services.notifications.telegram_service import TelegramNotifier
+
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(hours=12)
+        dedup_stmt = (
+            select(Notification)
+            .where(
+                Notification.user_id == user_id,
+                Notification.created_at >= cutoff,
+            )
+            .order_by(desc(Notification.created_at))
+        )
+        recent_res = await self.db.execute(dedup_stmt)
+        for n in recent_res.scalars().all():
+            if (n.payload or {}).get("alarm_key") == alarm_key:
+                return None
+
+        payload = {
+            "type": "SESSION_ALARM",
+            "alarm_key": alarm_key,
+            "symbols": ",".join(symbols or []),
+            "timestamp_utc": now.isoformat(),
+        }
+
+        dev_stmt = select(Device).where(Device.user_id == user_id)
+        dev_res = await self.db.execute(dev_stmt)
+        devices = dev_res.scalars().all()
+
+        fb_app = _get_firebase_app()
+        sent_count = 0
+        if fb_app and devices:
+            android_config = messaging.AndroidConfig(
+                priority="high",
+                notification=messaging.AndroidNotification(
+                    sound="default",
+                    priority="max",
+                    default_vibrate_timings=True,
+                    channel_id="forex_ai_alerts",
+                    icon="ic_stat_notification",
+                    color="#3B82F6",
+                ),
+            )
+            for dev in devices:
+                try:
+                    msg = messaging.Message(
+                        notification=messaging.Notification(title=title, body=body),
+                        data={k: str(v) for k, v in payload.items()},
+                        android=android_config,
+                        token=dev.fcm_token,
+                    )
+                    messaging.send(msg)
+                    sent_count += 1
+                except Exception as e:
+                    logger.warning("Failed to deliver session alarm FCM to device %s: %s", dev.id, e)
+
+        tg_sent = await TelegramNotifier.send_html(
+            tg_html,
+            thread_id=TelegramNotifier.get_profile_thread_id(),
+        )
+        payload["telegram_sent"] = tg_sent
+
+        status_val = (
+            "SENT"
+            if ((devices and sent_count > 0) or tg_sent)
+            else ("SENT_SIMULATED" if devices else "PENDING_NO_DEVICES")
+        )
+        notif_rec = Notification(
+            analysis_id=None,
+            user_id=user_id,
+            channel="fcm+telegram" if tg_sent else "fcm",
+            title=title,
+            body=body,
+            payload=payload,
+            sent_at=now if (devices or tg_sent) else None,
+            status=status_val,
+            created_at=now,
+        )
+        self.db.add(notif_rec)
+        await self.db.commit()
+        await self.db.refresh(notif_rec)
         return NotificationRead.model_validate(notif_rec)
 
     async def get_notifications(

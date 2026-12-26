@@ -2,12 +2,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../models/daily_profile.dart';
 import '../theme/app_theme.dart';
 
 class DerivChartWidget extends StatefulWidget {
   final String symbol;
   final String timeframe;
   final double height;
+  final DailyProfile? dailyProfile;
   final VoidCallback? onSwitchToNative;
 
   const DerivChartWidget({
@@ -15,6 +17,7 @@ class DerivChartWidget extends StatefulWidget {
     required this.symbol,
     required this.timeframe,
     this.height = 320,
+    this.dailyProfile,
     this.onSwitchToNative,
   });
 
@@ -79,7 +82,7 @@ class DerivChartWidget extends StatefulWidget {
   static String buildDerivChartUrl(String symbol, String timeframe) {
     final tvSym = Uri.encodeComponent(toTradingViewSymbol(symbol));
     final tvInterval = toTradingViewInterval(timeframe);
-    return 'https://s.tradingview.com/widgetembed/?symbol=$tvSym&interval=$tvInterval&theme=dark&style=1&timezone=Etc%2FUTC&locale=en';
+    return 'https://s.tradingview.com/widgetembed/?symbol=$tvSym&interval=$tvInterval&theme=dark&style=1&timezone=America%2FNew_York&locale=en';
   }
 
   @override
@@ -281,9 +284,9 @@ class _DerivChartWidgetState extends State<DerivChartWidget> {
                           padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           child: Row(
                             children: [
-                              Icon(Icons.candlestick_chart, size: 12, color: AppTheme.textMuted),
+                              Icon(Icons.candlestick_chart, size: 12, color: AppTheme.accent),
                               SizedBox(width: 4),
-                              Text('Native', style: TextStyle(fontSize: 10, color: AppTheme.textMuted)),
+                              Text('Judas Markings', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppTheme.accent)),
                             ],
                           ),
                         ),
@@ -385,7 +388,77 @@ class _DerivChartWidgetState extends State<DerivChartWidget> {
                     ],
                   ),
           ),
+          if (widget.dailyProfile != null) _buildJudasOverlayBar(widget.dailyProfile!),
         ],
+      ),
+    );
+  }
+
+  String _fmt(double v) {
+    final sym = widget.symbol.toUpperCase();
+    if (sym.startsWith('XAU') || sym.startsWith('BTC') || sym.startsWith('ETH')) {
+      return v.toStringAsFixed(2);
+    }
+    if (sym.startsWith('XAG') || sym.startsWith('USDJPY') || sym.endsWith('JPY')) {
+      return v.toStringAsFixed(3);
+    }
+    return v.toStringAsFixed(5);
+  }
+
+  Widget _buildJudasOverlayBar(DailyProfile dp) {
+    final chips = <Widget>[];
+    void addChip(String label, double? price, Color color) {
+      if (price == null) return;
+      chips.add(
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(color: color.withValues(alpha: 0.35)),
+          ),
+          child: Text(
+            '$label ${_fmt(price)}',
+            style: TextStyle(
+              fontSize: 9.5,
+              fontFamily: 'monospace',
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ),
+      );
+    }
+
+    addChip('00:00 NY', dp.midnightOpen, const Color(0xFFFFA726));
+    addChip('JH', dp.judasHigh, const Color(0xFFAB47BC));
+    addChip('JL', dp.judasLow, const Color(0xFFAB47BC));
+    addChip('MSS', dp.mssLevel, AppTheme.accent);
+    if (dp.signal != null && (dp.signal!.isBuy || dp.signal!.isSell)) {
+      addChip(dp.signal!.action, dp.signal!.entryPrice, AppTheme.upGreen);
+      addChip('SL', dp.signal!.stopLoss, AppTheme.downRed);
+      addChip('TP1', dp.signal!.takeProfit1, AppTheme.upGreen);
+    }
+    if (chips.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: const BoxDecoration(
+        color: AppTheme.surfaceSubtle,
+        border: Border(top: BorderSide(color: AppTheme.borderSubtle)),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            const Text(
+              'JUDAS LEVELS: ',
+              style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: AppTheme.textMuted),
+            ),
+            ...chips.map((w) => Padding(padding: const EdgeInsets.only(right: 6), child: w)),
+          ],
+        ),
       ),
     );
   }

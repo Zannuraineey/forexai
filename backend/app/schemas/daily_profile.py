@@ -62,11 +62,23 @@ class ProfileSignal(BaseModel):
     invalidation: str
     status: str = "ACTIVE"
 
+class JudasStep(BaseModel):
+    step: int
+    title: str
+    status: str  # "DONE", "ACTIVE", "WAITING"
+    detail: str
+    price: Optional[float] = None
+
+
 class DailyProfileResponse(BaseModel):
     symbol: str
     current_price: float
     pip_size: float
     timestamp_utc: datetime
+    ny_time: Optional[str] = None
+    judas_swing_window_active: bool = False
+    asset_class: str = "FOREX"
+    session_note: Optional[str] = None
     current_session: str
     is_overlap: bool
     overlap_name: Optional[str] = None
@@ -75,6 +87,11 @@ class DailyProfileResponse(BaseModel):
     profile_phase: ProfilePhase
     summary: str
     key_levels: Dict[str, float]
+    midnight_open: Optional[float] = None
+    judas_high: Optional[float] = None
+    judas_low: Optional[float] = None
+    mss_level: Optional[float] = None
+    judas_steps: List[JudasStep] = Field(default_factory=list)
     asia: SessionBox
     london: SessionBox
     new_york: SessionBox

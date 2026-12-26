@@ -163,22 +163,24 @@ class TelegramBotCommandWorker:
             return "\n".join(lines)
 
         if cmd == "session":
-            now = datetime.now(timezone.utc)
-            h = now.hour
-            active = []
-            if 0 <= h < 7:
-                active.append("ASIA (Accumulation)")
-            if 7 <= h < 13:
-                active.append("LONDON (Manipulation)")
-            if 12 <= h < 20:
-                active.append("NEW YORK (Decisive)")
-            overlap = "Yes (London-NY Overlap)" if (12 <= h < 16) else "No"
+            from app.api.sessions import _build_session_state
+
+            st = _build_session_state()
+            active = [s.upper().replace("_", " ") for s in st.get("active_sessions", [])]
+            judas_on = "ACTIVE (00:00-05:00 NY)" if st.get("judas_swing_window_active") else "Waiting (00:00-05:00 NY)"
+            overlap = st.get("overlap_name") or "No"
+            win = st.get("session_windows", {})
+            lon = win.get("london", {})
+            ny = win.get("new_york", {})
             return (
-                f"🏛 <b>MARKET SESSION</b>\n"
+                f"🏛 <b>MARKET SESSION (NY CLOCK)</b>\n"
                 f"━━━━━━━━━━━━━━━\n"
-                f"<b>UTC Time:</b> <code>{now.strftime('%Y-%m-%d %H:%M UTC')}</code>\n"
+                f"<b>NY Time:</b> <code>{html.escape(str(st.get('ny_time', '')))}</code>\n"
                 f"<b>Active:</b> {html.escape(', '.join(active) if active else 'OFF HOURS')}\n"
-                f"<b>Overlap:</b> {overlap}"
+                f"<b>Judas Swing:</b> {html.escape(judas_on)}\n"
+                f"<b>London (03:00-08:00 NY):</b> {lon.get('start_utc', '--')}–{lon.get('end_utc', '--')} UTC\n"
+                f"<b>New York (07:00-16:00 NY):</b> {ny.get('start_utc', '--')}–{ny.get('end_utc', '--')} UTC\n"
+                f"<b>Overlap:</b> {html.escape(str(overlap))}"
             )
 
         if cmd == "status":

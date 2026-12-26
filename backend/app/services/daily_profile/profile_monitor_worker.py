@@ -5,11 +5,15 @@ profiles for every active watchlist symbol and dispatches BUY/SELL signals.
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, List, Optional, Set
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
+
+NY_TZ = ZoneInfo("America/New_York")
 
 from app.core.database import async_session_factory
 from app.models.instrument import Instrument
@@ -33,6 +37,7 @@ class DailyProfileMonitorWorker:
         self._is_running = False
         self._task: Optional[asyncio.Task] = None
         self._last_signal_keys: Set[str] = set()
+        self._last_alarm_keys: Set[str] = set()
         self._last_check_utc: Optional[datetime] = None
         self._total_signals_dispatched = 0
 
@@ -108,6 +113,10 @@ class DailyProfileMonitorWorker:
             symbols = [i.symbol for i in instruments]
             engine = DailyProfileEngine(db)
             notif = NotificationService(db)
+
+            # Check session-open / Judas Swing alarms in America/New_York time
+            await self._maybe_dispatch_session_alarm(now, symbols, notif)
+
             # Whitelist = all currently active watchlist symbols (user can add more)
             cfg = NotificationRuleConfig(
                 notify_on_signal=True,
@@ -178,9 +187,11 @@ class DailyProfileMonitorWorker:
                 except Exception as e:
                     logger.error("Failed to dispatch signal for %s: %s", sym, e)
 
-        # Cap in-memory dedup set
+        # Cap in-memory dedup sets
         if len(self._last_signal_keys) > 200:
             self._last_signal_keys = set(list(self._last_signal_keys)[-100:])
+        if len(self._last_alarm_keys) > 100:
+            self._last_alarm_keys = set(list(self._last_alarm_keys)[-50:])
 
         return {
             "status": "OK",
@@ -189,6 +200,64 @@ class DailyProfileMonitorWorker:
             "signals_dispatched": dispatched,
             "total_lifetime_dispatched": self._total_signals_dispatched,
         }
+
+    async def _maybe_dispatch_session_alarm(
+        self,
+        now_utc: datetime,
+        symbols: List[str],
+        notif: NotificationService,
+    ) -> None:
+        now_ny = now_utc.astimezone(NY_TZ)
+        if now_ny.weekday() >= 5 or now_ny.minute >= 5:
+            return
+        alarm_map = {
+            0: (
+                "JUDAS_WINDOW_OPEN",
+                "⏰ JUDAS SWING WINDOW OPEN (00:00 NY)",
+                f"NY Midnight Open (00:00 NY) is live. Monitoring {', '.join(symbols)} for 00:00–05:00 NY Judas Swing.",
+                "Judas Swing Window (00:00–05:00 NY)",
+            ),
+            3: (
+                "LONDON_OPEN",
+                "⏰ LONDON SESSION OPEN (03:00 NY)",
+                f"London Open (03:00 NY) — Peak Judas Swing window (03:00–05:00 NY) on {', '.join(symbols)}. Watch for 00:00 NY sweep + MSS.",
+                "London Open · Peak Judas Swing (03:00–05:00 NY)",
+            ),
+            7: (
+                "NEW_YORK_OPEN",
+                "⏰ NEW YORK SESSION OPEN (07:00 NY)",
+                f"New York Open & London Overlap (07:00–11:00 NY) active for {', '.join(symbols)}. Watch for NY Reversal / Continuation + 15m/5m MSS.",
+                "New York Session & Overlap (07:00–16:00 NY)",
+            ),
+        }
+        if now_ny.hour not in alarm_map:
+            return
+
+        code, title, body, label = alarm_map[now_ny.hour]
+        alarm_key = f"{code}:{now_ny.strftime('%Y-%m-%d')}"
+        if alarm_key in self._last_alarm_keys:
+            return
+
+        tg_html = (
+            f"⏰ <b>{html.escape(title.replace('⏰ ', ''))}</b>\n"
+            f"━━━━━━━━━━━━━━━\n"
+            f"<b>Window:</b> {html.escape(label)}\n"
+            f"<b>NY Time:</b> <code>{now_ny.strftime('%Y-%m-%d %H:%M %Z')}</code>\n"
+            f"<b>UTC Time:</b> <code>{now_utc.strftime('%H:%M UTC')}</code>\n"
+            f"<b>Watchlist:</b> <code>{html.escape(', '.join(symbols))}</code>\n"
+            f"<i>Check Analysis chart for 00:00 NY Open, Sweep &amp; MSS levels.</i>"
+        )
+        try:
+            await notif.dispatch_session_alarm(
+                alarm_key=alarm_key,
+                title=title,
+                body=body,
+                tg_html=tg_html,
+                symbols=symbols,
+            )
+            self._last_alarm_keys.add(alarm_key)
+        except Exception as e:
+            logger.warning("Session alarm dispatch failed (%s): %s", alarm_key, e)
 
     @property
     def status(self) -> Dict[str, Any]:

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/candle_model.dart';
 import '../models/daily_profile.dart';
 import '../models/session_state.dart';
@@ -28,6 +29,8 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
   CurrentSessionState? _sessionState;
   DailyProfile? _dailyProfile;
   bool _useDerivChart = true;
+  bool _sessionAlarmEnabled = true;
+  String? _lastAlarmedSessionKey;
 
   bool _isLoading = true;
   String? _errorMessage;
@@ -109,9 +112,11 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
       final results = await Future.wait([candlesFuture, sessionFuture]);
 
       if (mounted) {
+        final nextSession = results[1] as CurrentSessionState;
+        _checkSessionAlarm(nextSession);
         setState(() {
           _candles = results[0] as List<CandleModel>;
-          _sessionState = results[1] as CurrentSessionState;
+          _sessionState = nextSession;
           _dailyProfile = profile;
           _isLoading = false;
           _errorMessage = null;
@@ -197,10 +202,16 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
 
                   // Chart Card
                   _buildChartCard(),
+                  const SizedBox(height: 16),
+
+                  // ICT Judas Swing Steps & Pair Session Note
+                  _buildSectionHeader('ICT JUDAS SWING · $_selectedSymbol'),
+                  const SizedBox(height: 6),
+                  _buildJudasStepsCard(),
                   const SizedBox(height: 18),
 
                   // Session Information Card
-                  _buildSectionHeader('MARKET SESSION'),
+                  _buildSectionHeader('LOCAL TIME · NY CLOCK & SESSION ALARM'),
                   const SizedBox(height: 6),
                   _buildSessionCard(sessionStr, activeSessions.isNotEmpty),
                   const SizedBox(height: 18),
@@ -356,7 +367,8 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
       return DerivChartWidget(
         symbol: _selectedSymbol,
         timeframe: _selectedTimeframe,
-        height: 360,
+        height: 375,
+        dailyProfile: _dailyProfile,
         onSwitchToNative: () => setState(() => _useDerivChart = false),
       );
     }
@@ -365,7 +377,7 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
 
   Widget _buildNativeChartCard() {
     return Container(
-      height: 280,
+      height: 300,
       decoration: BoxDecoration(
         color: AppTheme.surface,
         borderRadius: BorderRadius.circular(8),
@@ -382,7 +394,7 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 const Text(
-                  'NATIVE CANDLESTICK VIEW',
+                  'JUDAS SWING MARKED CHART',
                   style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.textMuted),
                 ),
                 InkWell(
@@ -391,7 +403,7 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
                     children: [
                       Icon(Icons.show_chart, size: 13, color: AppTheme.accent),
                       SizedBox(width: 4),
-                      Text('Deriv Chart', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.accent)),
+                      Text('Live TradingView', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppTheme.accent)),
                     ],
                   ),
                 ),
@@ -410,8 +422,12 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
                       maxScale: 4.0,
                       boundaryMargin: const EdgeInsets.all(20),
                       child: CustomPaint(
-                        size: const Size(double.infinity, 220),
-                        painter: _CandleChartPainter(candles: _candles),
+                        size: const Size(double.infinity, 240),
+                        painter: _CandleChartPainter(
+                          candles: _candles,
+                          dailyProfile: _dailyProfile,
+                          symbol: _selectedSymbol,
+                        ),
                       ),
                     ),
                   ),
@@ -421,8 +437,180 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
     );
   }
 
+  void _checkSessionAlarm(CurrentSessionState state) {
+    if (!_sessionAlarmEnabled) return;
+    final key = '${state.primarySession ?? ''}:${state.judasSwingWindowActive}';
+    if (_lastAlarmedSessionKey == null) {
+      _lastAlarmedSessionKey = key;
+      return;
+    }
+    if (_lastAlarmedSessionKey == key) return;
+    _lastAlarmedSessionKey = key;
+
+    final isKeyOpen = state.judasSwingWindowActive ||
+        state.activeSessions.contains('london') ||
+        state.activeSessions.contains('new_york');
+    if (!isKeyOpen) return;
+
+    HapticFeedback.heavyImpact();
+    SystemSound.play(SystemSoundType.alert);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.accent,
+          duration: const Duration(seconds: 5),
+          content: Text(
+            '⏰ Session Alarm: ${state.primarySession ?? 'SESSION'} is now active on $_selectedSymbol!',
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12),
+          ),
+        ),
+      );
+    }
+  }
+
+  Widget _buildJudasStepsCard() {
+    final profile = _dailyProfile;
+    if (profile == null) {
+      return Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppTheme.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppTheme.border),
+        ),
+        child: const Text(
+          'Loading ICT Judas Swing steps…',
+          style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: profile.judasSwingWindowActive
+              ? const Color(0xFFFFA726).withValues(alpha: 0.55)
+              : AppTheme.border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: (profile.judasSwingWindowActive ? const Color(0xFFFFA726) : AppTheme.accent)
+                      .withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  profile.judasSwingWindowActive ? 'JUDAS WINDOW LIVE' : profile.assetClass,
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: profile.judasSwingWindowActive ? const Color(0xFFFFA726) : AppTheme.accent,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  profile.nyTime != null ? 'NY: ${profile.nyTime}' : 'America/New_York Clock',
+                  style: const TextStyle(fontSize: 10.5, fontFamily: 'monospace', color: AppTheme.textMuted),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              InkWell(
+                onTap: () => setState(() => _useDerivChart = !_useDerivChart),
+                child: Text(
+                  _useDerivChart ? 'Show Marked Chart' : 'Show TradingView',
+                  style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppTheme.accent),
+                ),
+              ),
+            ],
+          ),
+          if (profile.sessionNote != null && profile.sessionNote!.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              profile.sessionNote!,
+              style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary, height: 1.3),
+            ),
+          ],
+          if (profile.judasSteps.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ...profile.judasSteps.map((st) {
+              final isDone = st.status == 'DONE';
+              final isActive = st.status == 'ACTIVE';
+              final color = isDone
+                  ? AppTheme.upGreen
+                  : (isActive ? const Color(0xFFFFA726) : AppTheme.textMuted);
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      isDone
+                          ? Icons.check_circle_rounded
+                          : (isActive ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+                      size: 14,
+                      color: color,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${st.step}. ${st.title}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: isDone || isActive ? AppTheme.textPrimary : AppTheme.textSecondary,
+                            ),
+                          ),
+                          Text(
+                            st.detail,
+                            style: const TextStyle(fontSize: 10.5, color: AppTheme.textMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildSessionCard(String sessionStr, bool isActive) {
     final isOverlap = _sessionState?.isOverlap ?? false;
+    final nowLocal = DateTime.now();
+    final localClock =
+        '${nowLocal.hour.toString().padLeft(2, '0')}:${nowLocal.minute.toString().padLeft(2, '0')} ${nowLocal.timeZoneName}';
+    final windows = _sessionState?.sessionWindows ?? {};
+    final judasWin = windows['judas_swing'];
+    final londonWin = windows['london'];
+    final nyWin = windows['new_york'];
+
+    String fmtCountdown(SessionWindowInfo? win, String label) {
+      if (win == null) return '';
+      if (win.isActive) return '$label LIVE';
+      final d = win.timeUntilStart();
+      if (d == null) return '';
+      final h = d.inHours;
+      final m = d.inMinutes.remainder(60);
+      return '$label in ${h}h ${m}m';
+    }
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
@@ -430,8 +618,8 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: AppTheme.border),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
@@ -443,24 +631,106 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
                   color: isActive ? AppTheme.upGreen : AppTheme.textMuted,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Active: $sessionStr',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (isOverlap)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppTheme.accent.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const Text(
+                    'OVERLAP',
+                    style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.accent),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
               Text(
-                'Active: $sessionStr',
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppTheme.textPrimary),
+                'Your Local: $localClock',
+                style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: AppTheme.textSecondary),
+              ),
+              if (_sessionState?.nyTime != null)
+                Text(
+                  'NY: ${_sessionState!.nyTime!.split(' ').skip(1).join(' ')}',
+                  style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: AppTheme.textMuted),
+                ),
+            ],
+          ),
+          if (judasWin != null || londonWin != null || nyWin != null) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (judasWin != null)
+                  _localTimeChip('Judas', '${judasWin.userLocalRange} Local', fmtCountdown(judasWin, 'Judas'), const Color(0xFFFFA726)),
+                if (londonWin != null)
+                  _localTimeChip('London', '${londonWin.userLocalRange} Local', fmtCountdown(londonWin, 'London'), const Color(0xFF42A5F5)),
+                if (nyWin != null)
+                  _localTimeChip('New York', '${nyWin.userLocalRange} Local', fmtCountdown(nyWin, 'NY'), const Color(0xFF66BB6A)),
+              ],
+            ),
+          ],
+          const SizedBox(height: 8),
+          const Divider(height: 1, color: AppTheme.borderSubtle),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Expanded(
+                child: Text(
+                  'Session Open Alarm (Push + Telegram + Sound)',
+                  style: TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+                ),
+              ),
+              Switch.adaptive(
+                value: _sessionAlarmEnabled,
+                activeTrackColor: AppTheme.accent,
+                onChanged: (v) {
+                  setState(() => _sessionAlarmEnabled = v);
+                  if (v) {
+                    HapticFeedback.selectionClick();
+                  }
+                },
               ),
             ],
           ),
-          if (isOverlap)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: AppTheme.accent.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: const Text(
-                'OVERLAP WINDOW',
-                style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: AppTheme.accent),
-              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _localTimeChip(String title, String range, String countdown, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceSubtle,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '$title · $range',
+            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: color),
+          ),
+          if (countdown.isNotEmpty)
+            Text(
+              countdown,
+              style: const TextStyle(fontSize: 9.5, color: AppTheme.textMuted),
             ),
         ],
       ),
@@ -596,8 +866,12 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
           ),
           const SizedBox(height: 4),
           Text(
+            '${box.localTimeRange} Local',
+            style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: AppTheme.textSecondary),
+          ),
+          Text(
             '${box.startUtc}–${box.endUtc} UTC',
-            style: const TextStyle(fontSize: 9, color: AppTheme.textMuted),
+            style: const TextStyle(fontSize: 8.5, color: AppTheme.textMuted),
           ),
           const SizedBox(height: 6),
           Text(
@@ -832,8 +1106,14 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
 
 class _CandleChartPainter extends CustomPainter {
   final List<CandleModel> candles;
+  final DailyProfile? dailyProfile;
+  final String symbol;
 
-  _CandleChartPainter({required this.candles});
+  _CandleChartPainter({
+    required this.candles,
+    this.dailyProfile,
+    this.symbol = '',
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -848,8 +1128,32 @@ class _CandleChartPainter extends CustomPainter {
       if (c.high > maxPrice) maxPrice = c.high;
     }
 
+    // Include key Judas levels in vertical range so lines are visible
+    final dp = dailyProfile;
+    void includeLevel(double? lvl) {
+      if (lvl == null) return;
+      if (lvl < minPrice) minPrice = lvl;
+      if (lvl > maxPrice) maxPrice = lvl;
+    }
+
+    if (dp != null) {
+      includeLevel(dp.midnightOpen);
+      includeLevel(dp.judasHigh);
+      includeLevel(dp.judasLow);
+      includeLevel(dp.mssLevel);
+      if (dp.signal != null && (dp.signal!.isBuy || dp.signal!.isSell)) {
+        includeLevel(dp.signal!.stopLoss);
+        includeLevel(dp.signal!.takeProfit1);
+      }
+    }
+
     if (maxPrice == minPrice) maxPrice += 1.0;
+    final pad = (maxPrice - minPrice) * 0.06;
+    minPrice -= pad;
+    maxPrice += pad;
     final priceRange = maxPrice - minPrice;
+
+    double yForPrice(double p) => size.height - ((p - minPrice) / priceRange) * size.height;
 
     final gridPaint = Paint()
       ..color = AppTheme.borderSubtle
@@ -860,8 +1164,21 @@ class _CandleChartPainter extends CustomPainter {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
     }
 
-    final candleWidth = (size.width - 45) / visibleCandles.length;
+    final candleWidth = (size.width - 58) / visibleCandles.length;
     final bodyWidth = (candleWidth * 0.7).clamp(2.0, 10.0);
+
+    // Highlight Judas Window (00:00-05:00 NY ~ 05:00-10:00 UTC) candles
+    final judasShade = Paint()..color = const Color(0xFFFFA726).withValues(alpha: 0.08);
+    for (int i = 0; i < visibleCandles.length; i++) {
+      final ts = visibleCandles[i].timestamp.toUtc();
+      final approxNyHour = (ts.hour - 5 + 24) % 24;
+      if (approxNyHour >= 0 && approxNyHour < 5) {
+        canvas.drawRect(
+          Rect.fromLTWH(i * candleWidth, 0, candleWidth, size.height),
+          judasShade,
+        );
+      }
+    }
 
     for (int i = 0; i < visibleCandles.length; i++) {
       final c = visibleCandles[i];
@@ -874,10 +1191,10 @@ class _CandleChartPainter extends CustomPainter {
 
       final x = (i * candleWidth) + (candleWidth / 2);
 
-      final highY = size.height - ((c.high - minPrice) / priceRange) * size.height;
-      final lowY = size.height - ((c.low - minPrice) / priceRange) * size.height;
-      final openY = size.height - ((c.open - minPrice) / priceRange) * size.height;
-      final closeY = size.height - ((c.close - minPrice) / priceRange) * size.height;
+      final highY = yForPrice(c.high);
+      final lowY = yForPrice(c.low);
+      final openY = yForPrice(c.open);
+      final closeY = yForPrice(c.close);
 
       canvas.drawLine(Offset(x, highY), Offset(x, lowY), paint);
 
@@ -891,6 +1208,52 @@ class _CandleChartPainter extends CustomPainter {
       );
     }
 
+    void drawLevelLine(double? price, String label, Color color, {bool dashed = true}) {
+      if (price == null) return;
+      final y = yForPrice(price).clamp(6.0, size.height - 8.0);
+      final linePaint = Paint()
+        ..color = color.withValues(alpha: 0.85)
+        ..strokeWidth = 1.1;
+
+      if (dashed) {
+        const dashW = 5.0;
+        const gapW = 3.0;
+        double startX = 0;
+        while (startX < size.width - 56) {
+          canvas.drawLine(Offset(startX, y), Offset((startX + dashW).clamp(0, size.width - 56), y), linePaint);
+          startX += dashW + gapW;
+        }
+      } else {
+        canvas.drawLine(Offset(0, y), Offset(size.width - 56, y), linePaint);
+      }
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: TextStyle(
+            fontSize: 8.5,
+            fontWeight: FontWeight.w700,
+            color: color,
+            backgroundColor: AppTheme.surface.withValues(alpha: 0.85),
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(4, (y - 10).clamp(0.0, size.height - 12)));
+    }
+
+    if (dp != null) {
+      drawLevelLine(dp.midnightOpen, '00:00 NY OPEN', const Color(0xFFFFA726));
+      drawLevelLine(dp.judasHigh, 'JUDAS HIGH', const Color(0xFFAB47BC));
+      drawLevelLine(dp.judasLow, 'JUDAS LOW', const Color(0xFFAB47BC));
+      drawLevelLine(dp.mssLevel, 'MSS / BO', AppTheme.accent, dashed: false);
+      if (dp.signal != null && (dp.signal!.isBuy || dp.signal!.isSell)) {
+        drawLevelLine(dp.signal!.entryPrice, 'ENTRY ${dp.signal!.action}', AppTheme.upGreen, dashed: false);
+        drawLevelLine(dp.signal!.stopLoss, 'SL', AppTheme.downRed);
+        drawLevelLine(dp.signal!.takeProfit1, 'TP1', AppTheme.upGreen);
+      }
+    }
+
     final textPainterMax = TextPainter(
       text: TextSpan(
         text: maxPrice.toStringAsFixed(maxPrice > 100 ? 2 : 4),
@@ -898,7 +1261,7 @@ class _CandleChartPainter extends CustomPainter {
       ),
       textDirection: TextDirection.ltr,
     )..layout();
-    textPainterMax.paint(canvas, Offset(size.width - 40, 2));
+    textPainterMax.paint(canvas, Offset(size.width - 52, 2));
 
     final textPainterMin = TextPainter(
       text: TextSpan(
@@ -907,7 +1270,7 @@ class _CandleChartPainter extends CustomPainter {
       ),
       textDirection: TextDirection.ltr,
     )..layout();
-    textPainterMin.paint(canvas, Offset(size.width - 40, size.height - 12));
+    textPainterMin.paint(canvas, Offset(size.width - 52, size.height - 12));
   }
 
   @override

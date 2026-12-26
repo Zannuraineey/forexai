@@ -34,6 +34,41 @@ class SessionWindowInfo {
       status: json['status'] ?? 'UPCOMING',
     );
   }
+
+  static DateTime? _parseUtcHmToday(String hm) {
+    final parts = hm.split(':');
+    if (parts.length != 2) return null;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h == null || m == null) return null;
+    final nowUtc = DateTime.now().toUtc();
+    return DateTime.utc(nowUtc.year, nowUtc.month, nowUtc.day, h, m);
+  }
+
+  static String formatUtcHmToLocal(String hm) {
+    final dt = _parseUtcHmToday(hm);
+    if (dt == null) return hm;
+    final local = dt.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  String get userLocalRange {
+    if (startUtc.isEmpty || endUtc.isEmpty) return '--';
+    return '${formatUtcHmToLocal(startUtc)}–${formatUtcHmToLocal(endUtc)}';
+  }
+
+  Duration? timeUntilStart() {
+    final start = _parseUtcHmToday(startUtc);
+    if (start == null) return null;
+    final nowUtc = DateTime.now().toUtc();
+    var target = start;
+    if (target.isBefore(nowUtc)) {
+      target = target.add(const Duration(days: 1));
+    }
+    return target.difference(nowUtc);
+  }
 }
 
 class SessionLevels {
@@ -79,6 +114,8 @@ class SessionLevels {
 
 class CurrentSessionState {
   final String timestampUtc;
+  final String? nyTime;
+  final bool judasSwingWindowActive;
   final List<String> activeSessions;
   final bool isOverlap;
   final String? overlapName;
@@ -88,6 +125,8 @@ class CurrentSessionState {
 
   CurrentSessionState({
     required this.timestampUtc,
+    this.nyTime,
+    this.judasSwingWindowActive = false,
     required this.activeSessions,
     required this.isOverlap,
     this.overlapName,
@@ -99,6 +138,8 @@ class CurrentSessionState {
   factory CurrentSessionState.empty() {
     return CurrentSessionState(
       timestampUtc: DateTime.now().toUtc().toIso8601String(),
+      nyTime: null,
+      judasSwingWindowActive: false,
       activeSessions: const [],
       isOverlap: false,
       overlapName: null,
@@ -110,22 +151,24 @@ class CurrentSessionState {
 
   factory CurrentSessionState.now() {
     final now = DateTime.now().toUtc();
-    final hour = now.hour;
+    // Approximate NY offset (EST = -5h) when offline fallback is used
+    final nyApprox = now.subtract(const Duration(hours: 5));
+    final hourUtc = now.hour;
+    final hourNy = nyApprox.hour;
     final active = <String>[];
 
-    // Matches backend daily-profile windows (UTC):
-    // Asia 00–07, London 07–13, New York 12–20, overlap 12–16
-    if (hour >= 0 && hour < 7) {
+    if (hourUtc >= 0 && hourUtc < 7) {
       active.add('asia');
     }
-    if (hour >= 7 && hour < 13) {
+    if (hourNy >= 3 && hourNy < 8) {
       active.add('london');
     }
-    if (hour >= 12 && hour < 20) {
+    if (hourNy >= 7 && hourNy < 16) {
       active.add('new_york');
     }
 
-    final isOverlap = hour >= 12 && hour < 16;
+    final judasActive = hourNy >= 0 && hourNy < 5;
+    final isOverlap = hourNy >= 7 && hourNy < 11;
     final overlapName = isOverlap ? 'London - New York Overlap' : null;
     String primarySession;
     if (isOverlap) {
@@ -133,15 +176,17 @@ class CurrentSessionState {
     } else if (active.contains('new_york')) {
       primarySession = 'NEW YORK';
     } else if (active.contains('london')) {
-      primarySession = 'LONDON';
+      primarySession = judasActive ? 'LONDON (JUDAS SWING)' : 'LONDON';
     } else if (active.contains('asia')) {
-      primarySession = 'ASIA';
+      primarySession = judasActive ? 'ASIA (JUDAS WINDOW)' : 'ASIA';
     } else {
       primarySession = 'OFF_HOURS';
     }
 
     return CurrentSessionState(
       timestampUtc: now.toIso8601String(),
+      nyTime: null,
+      judasSwingWindowActive: judasActive,
       activeSessions: active,
       isOverlap: isOverlap,
       overlapName: overlapName,
@@ -168,6 +213,8 @@ class CurrentSessionState {
 
     return CurrentSessionState(
       timestampUtc: json['timestamp_utc'] ?? '',
+      nyTime: json['ny_time']?.toString(),
+      judasSwingWindowActive: json['judas_swing_window_active'] == true,
       activeSessions: List<String>.from(json['active_sessions'] ?? []),
       isOverlap: json['is_overlap'] ?? false,
       overlapName: json['overlap_name'],

@@ -11,6 +11,7 @@ from app.models.candle import Candle
 from app.schemas.daily_profile import (
     DailyProfileResponse,
     DailyProfileType,
+    JudasStep,
     ProfilePhase,
     SessionBox,
     ProfileSignal,
@@ -31,6 +32,46 @@ class DailyProfileEngine:
     @staticmethod
     def _get_utc_now() -> datetime:
         return datetime.now(timezone.utc)
+
+    @staticmethod
+    def _get_asset_profile_meta(symbol: str, pip_size: float) -> Tuple[str, float, str]:
+        """Returns (asset_class, sl_buffer, session_note) tailored to each instrument type."""
+        sym = symbol.upper()
+        if sym.startswith(("XAU", "XPT", "XPD")):
+            return (
+                "METALS",
+                1.50,
+                "Metals (Gold): 00:00 NY Open · London 03:00 NY · COMEX Gold 08:20 NY · Rollover 17:00-18:00 NY",
+            )
+        if sym.startswith("XAG"):
+            return (
+                "METALS",
+                0.15,
+                "Metals (Silver): 00:00 NY Open · London 03:00 NY · COMEX Open 08:20 NY · Rollover 17:00-18:00 NY",
+            )
+        if sym.startswith(("BTC", "ETH")):
+            return (
+                "CRYPTO",
+                15.0,
+                "Crypto 24/7: 00:00 NY Open · London 03:00 NY · NY Equity/ETF Open 09:30 NY",
+            )
+        if sym.startswith(("R_", "1HZ", "JD", "STPRNG")):
+            return (
+                "SYNTHETIC",
+                max(pip_size * 15, 0.01),
+                "Synthetic 24/7: Continuous ticks · Follows 00:00 NY, London 03:00 NY & NY 07:00 NY cycles",
+            )
+        if "CAD" in sym:
+            return (
+                "FOREX",
+                pip_size * 15,
+                "CAD/FX: 00:00 NY Open · London 03:00-08:00 NY · US/CAD Macro 08:30 NY · London Fix 11:00 NY",
+            )
+        return (
+            "FOREX",
+            pip_size * 15,
+            "FX Major: 00:00 NY Open · London 03:00-08:00 NY · NY Open 07:00-16:00 NY (Overlap 07:00-11:00 NY)",
+        )
 
     @staticmethod
     def _detect_ltf_confirmation(
@@ -262,19 +303,26 @@ class DailyProfileEngine:
         has_london = bool(london_box.high and london_box.low)
         has_ny = bool(ny_box.high and ny_box.low)
 
-        sl_buffer = pip_size * 15  # 10–20 pips default SL buffer per ICT Judas Swing rules
+        asset_class, sl_buffer, session_note = cls._get_asset_profile_meta(symbol, pip_size)
+        j_high: Optional[float] = max(float(c.high) for c in judas_candles) if judas_candles else None
+        j_low: Optional[float] = min(float(c.low) for c in judas_candles) if judas_candles else None
+        mss_level: Optional[float] = None
+        judas_sweep_dir: Optional[str] = None
+        judas_mss_reason: Optional[str] = None
 
         # --- ICT JUDAS SWING (00:00–05:00 AM NY, peak 03:00–05:00 NY London Open) ---
         # Bullish: false bearish move below NY Midnight Open (00:00 NY) + upward MSS
         # Bearish: false bullish move above NY Midnight Open (00:00 NY) + downward MSS
         if ny_midnight_open is not None and len(judas_candles) >= 4 and is_judas_window:
-            j_low = min(float(c.low) for c in judas_candles)
-            j_high = max(float(c.high) for c in judas_candles)
             swept_below_midnight = j_low < ny_midnight_open
             swept_above_midnight = j_high > ny_midnight_open
 
             if swept_below_midnight and current_price > ny_midnight_open:
-                ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(judas_candles, "BULLISH")
+                judas_sweep_dir = "BULLISH"
+                ltf_ok, ltf_reason, swing_lvl = cls._detect_ltf_confirmation(judas_candles, "BULLISH")
+                judas_mss_reason = ltf_reason
+                if ltf_ok:
+                    mss_level = round(swing_lvl, 5) if swing_lvl is not None else None
                 p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BULLISH
                 if ltf_ok:
                     p_title = "ICT Judas Swing (Bullish • 00:00-05:00 NY)"
@@ -306,7 +354,11 @@ class DailyProfileEngine:
                     summary = f"False move below NY Midnight Open ({ny_midnight_open:.2f}). {ltf_reason}."
 
             elif swept_above_midnight and current_price < ny_midnight_open:
-                ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(judas_candles, "BEARISH")
+                judas_sweep_dir = "BEARISH"
+                ltf_ok, ltf_reason, swing_lvl = cls._detect_ltf_confirmation(judas_candles, "BEARISH")
+                judas_mss_reason = ltf_reason
+                if ltf_ok:
+                    mss_level = round(swing_lvl, 5) if swing_lvl is not None else None
                 p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BEARISH
                 if ltf_ok:
                     p_title = "ICT Judas Swing (Bearish • 00:00-05:00 NY)"
@@ -553,7 +605,7 @@ class DailyProfileEngine:
         if p_type == DailyProfileType.ACCUMULATION_IN_PROGRESS:
             if is_asia_active:
                 p_title = "Asia Accumulation Phase"
-                summary = f"Asia establishing initial balance ({asia_box.high or '...'} - {asia_box.low or '...'}). London Judas swing anticipated at 07:00 UTC."
+                summary = f"Asia establishing initial balance ({asia_box.high or '...'} - {asia_box.low or '...'}). London Judas swing anticipated at 03:00 NY."
             elif is_london_active:
                 p_title = "London Session Active"
                 summary = f"London testing Asia liquidity boundaries. Monitoring for Judas Swing sweep or directional displacement into New York."
@@ -561,11 +613,83 @@ class DailyProfileEngine:
                 p_title = "New York Session Active"
                 summary = f"New York observing London boundaries ({london_box.high or '...'} - {london_box.low or '...'}). Waiting for decisive manipulation or continuation trigger."
 
+        # Build 5-step ICT Judas Swing checklist for chart & UI
+        step1_done = ny_midnight_open is not None
+        step2_status = "ACTIVE" if is_judas_window else ("DONE" if now_ny.hour >= 5 else "WAITING")
+        step3_done = judas_sweep_dir is not None or london_box.swept_previous or ny_box.swept_previous
+        sweep_price = (
+            j_low if judas_sweep_dir == "BULLISH"
+            else (j_high if judas_sweep_dir == "BEARISH"
+                  else (london_box.low if london_box.sweep_target == "SWEPT_ASIA_LOW"
+                        else london_box.high if london_box.sweep_target == "SWEPT_ASIA_HIGH" else None))
+        )
+        step4_done = signal is not None or mss_level is not None
+        step5_done = signal is not None and signal.action in ("BUY", "SELL")
+
+        judas_steps = [
+            JudasStep(
+                step=1,
+                title="NY Midnight Open (00:00 NY)",
+                status="DONE" if step1_done else "WAITING",
+                detail=(
+                    f"00:00 NY Open @ {ny_midnight_open:.4f}"
+                    if ny_midnight_open is not None
+                    else "Waiting for 00:00 America/New_York candle"
+                ),
+                price=round(ny_midnight_open, 5) if ny_midnight_open is not None else None,
+            ),
+            JudasStep(
+                step=2,
+                title="Judas Window (00:00–05:00 NY) · London 03:00 NY",
+                status=step2_status,
+                detail=(
+                    "Active Judas Swing window (London Open 03:00 NY)"
+                    if is_judas_window
+                    else ("Judas window completed" if now_ny.hour >= 5 else "Upcoming at 00:00 NY")
+                ),
+            ),
+            JudasStep(
+                step=3,
+                title="False Move / Liquidity Sweep",
+                status="DONE" if step3_done else ("ACTIVE" if is_judas_window else "WAITING"),
+                detail=(
+                    f"Swept {'below' if judas_sweep_dir == 'BULLISH' else 'above'} 00:00 NY Open"
+                    if judas_sweep_dir
+                    else (london_box.sweep_target.replace("_", " ") if london_box.sweep_target
+                          else (ny_box.sweep_target.replace("_", " ") if ny_box.sweep_target
+                                else "Scanning 00:00 NY Open & Asia H/L sweep"))
+                ),
+                price=round(sweep_price, 5) if sweep_price is not None else None,
+            ),
+            JudasStep(
+                step=4,
+                title="Market Structure Shift (MSS / BO)",
+                status="DONE" if step4_done else ("ACTIVE" if step3_done else "WAITING"),
+                detail=judas_mss_reason or (signal.trigger_rule if signal else "Awaiting 15m/5m MSS/BO confirmation"),
+                price=mss_level,
+            ),
+            JudasStep(
+                step=5,
+                title="Entry & Risk (10–20p SL / TP1 / TP2)",
+                status="DONE" if step5_done else "WAITING",
+                detail=(
+                    f"{signal.action} @ {signal.entry_price} · SL {signal.stop_loss} · TP1 {signal.take_profit_1}"
+                    if signal
+                    else "Waiting for Entry, SL & TP targets"
+                ),
+                price=signal.entry_price if signal else None,
+            ),
+        ]
+
         return DailyProfileResponse(
             symbol=symbol.upper(),
             current_price=round(current_price, 5),
             pip_size=pip_size,
             timestamp_utc=now,
+            ny_time=now_ny.strftime("%Y-%m-%d %H:%M %Z"),
+            judas_swing_window_active=is_judas_window,
+            asset_class=asset_class,
+            session_note=session_note,
             current_session=current_session_name,
             is_overlap=is_overlap,
             overlap_name="London - New York Overlap" if is_overlap else None,
@@ -574,6 +698,11 @@ class DailyProfileEngine:
             profile_phase=p_phase,
             summary=summary,
             key_levels=key_levels,
+            midnight_open=round(ny_midnight_open, 5) if ny_midnight_open is not None else None,
+            judas_high=round(j_high, 5) if j_high is not None else None,
+            judas_low=round(j_low, 5) if j_low is not None else None,
+            mss_level=mss_level,
+            judas_steps=judas_steps,
             asia=asia_box,
             london=london_box,
             new_york=ny_box,

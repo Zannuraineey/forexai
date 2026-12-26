@@ -84,6 +84,22 @@ class SessionBox {
 
   bool get hasRange => high != null && low != null;
 
+  static String _utcHmToLocal(String hm) {
+    final parts = hm.split(':');
+    if (parts.length != 2) return hm;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h == null || m == null) return hm;
+    final nowUtc = DateTime.now().toUtc();
+    final local = DateTime.utc(nowUtc.year, nowUtc.month, nowUtc.day, h, m).toLocal();
+    return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+  }
+
+  String get localTimeRange {
+    if (startUtc.isEmpty || endUtc.isEmpty) return '--';
+    return '${_utcHmToLocal(startUtc)}–${_utcHmToLocal(endUtc)}';
+  }
+
   factory SessionBox.fromJson(Map<String, dynamic> json) {
     return SessionBox(
       name: json['name']?.toString() ?? '',
@@ -106,11 +122,41 @@ class SessionBox {
   }
 }
 
+class JudasStep {
+  final int step;
+  final String title;
+  final String status;
+  final String detail;
+  final double? price;
+
+  JudasStep({
+    required this.step,
+    required this.title,
+    required this.status,
+    required this.detail,
+    this.price,
+  });
+
+  factory JudasStep.fromJson(Map<String, dynamic> json) {
+    return JudasStep(
+      step: (json['step'] as num?)?.toInt() ?? 0,
+      title: json['title']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'WAITING',
+      detail: json['detail']?.toString() ?? '',
+      price: (json['price'] as num?)?.toDouble(),
+    );
+  }
+}
+
 class DailyProfile {
   final String symbol;
   final double currentPrice;
   final double pipSize;
   final String timestampUtc;
+  final String? nyTime;
+  final bool judasSwingWindowActive;
+  final String assetClass;
+  final String? sessionNote;
   final String currentSession;
   final bool isOverlap;
   final String? overlapName;
@@ -119,6 +165,11 @@ class DailyProfile {
   final String profilePhase;
   final String summary;
   final Map<String, double> keyLevels;
+  final double? midnightOpen;
+  final double? judasHigh;
+  final double? judasLow;
+  final double? mssLevel;
+  final List<JudasStep> judasSteps;
   final SessionBox asia;
   final SessionBox london;
   final SessionBox newYork;
@@ -129,6 +180,10 @@ class DailyProfile {
     required this.currentPrice,
     required this.pipSize,
     required this.timestampUtc,
+    this.nyTime,
+    this.judasSwingWindowActive = false,
+    this.assetClass = 'FOREX',
+    this.sessionNote,
     required this.currentSession,
     required this.isOverlap,
     this.overlapName,
@@ -137,6 +192,11 @@ class DailyProfile {
     required this.profilePhase,
     required this.summary,
     required this.keyLevels,
+    this.midnightOpen,
+    this.judasHigh,
+    this.judasLow,
+    this.mssLevel,
+    this.judasSteps = const [],
     required this.asia,
     required this.london,
     required this.newYork,
@@ -175,11 +235,25 @@ class DailyProfile {
       });
     }
 
+    final steps = <JudasStep>[];
+    final rawSteps = json['judas_steps'];
+    if (rawSteps is List) {
+      for (final s in rawSteps) {
+        if (s is Map) {
+          steps.add(JudasStep.fromJson(Map<String, dynamic>.from(s)));
+        }
+      }
+    }
+
     return DailyProfile(
       symbol: json['symbol']?.toString() ?? '',
       currentPrice: (json['current_price'] as num?)?.toDouble() ?? 0,
       pipSize: (json['pip_size'] as num?)?.toDouble() ?? 0.01,
       timestampUtc: json['timestamp_utc']?.toString() ?? '',
+      nyTime: json['ny_time']?.toString(),
+      judasSwingWindowActive: json['judas_swing_window_active'] == true,
+      assetClass: json['asset_class']?.toString() ?? 'FOREX',
+      sessionNote: json['session_note']?.toString(),
       currentSession: json['current_session']?.toString() ?? '',
       isOverlap: json['is_overlap'] == true,
       overlapName: json['overlap_name']?.toString(),
@@ -188,6 +262,11 @@ class DailyProfile {
       profilePhase: json['profile_phase']?.toString() ?? 'ACCUMULATION',
       summary: json['summary']?.toString() ?? '',
       keyLevels: levels,
+      midnightOpen: (json['midnight_open'] as num?)?.toDouble(),
+      judasHigh: (json['judas_high'] as num?)?.toDouble(),
+      judasLow: (json['judas_low'] as num?)?.toDouble(),
+      mssLevel: (json['mss_level'] as num?)?.toDouble(),
+      judasSteps: steps,
       asia: SessionBox.fromJson(Map<String, dynamic>.from(json['asia'] ?? {})),
       london: SessionBox.fromJson(Map<String, dynamic>.from(json['london'] ?? {})),
       newYork: SessionBox.fromJson(Map<String, dynamic>.from(json['new_york'] ?? {})),
