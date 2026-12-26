@@ -317,3 +317,53 @@ def test_per_pair_window_xauusd_vs_usdcad_and_rollover():
     assert "ROLLOVER BREAK" in xau_roll.current_session
     assert xau_roll.signal is None
     assert btc_roll.market_open is True
+
+
+def test_judas_swing_5m_mss_and_fvg_retrace_entry():
+    from app.services.daily_profile.daily_profile_engine import DailyProfileEngine
+
+    ny_midnight_utc = datetime(2026, 12, 21, 5, 0, tzinfo=timezone.utc)  # 00:00 NY
+    htf_bars = _make_bars(
+        [
+            (2650, 2654, 2648, 2651),
+            (2651, 2653, 2642, 2644),
+            (2644, 2646, 2635, 2640),
+            (2640, 2658, 2639, 2656),
+        ],
+        ny_midnight_utc,
+        step_hours=1,
+    )
+    # 5m candles: sweep below 2650, MSS above 2649 with Bullish FVG [2648, 2652], then retrace to 2650!
+    ltf_5m_bars = _make_bars(
+        [
+            (2650, 2651, 2645, 2646),
+            (2646, 2649, 2635, 2638),  # Judas sweep low
+            (2638, 2648, 2637, 2647),  # c[i-1] high = 2648
+            (2647, 2657, 2646, 2656),  # MSS displacement above 2649
+            (2656, 2659, 2652, 2658),  # c[i+1] low = 2652 -> FVG [2648, 2652]
+            (2658, 2658, 2649.5, 2651),  # Retrace back into FVG [2648, 2652]
+        ],
+        datetime(2026, 12, 21, 8, 30, tzinfo=timezone.utc),
+        step_hours=0,
+    )
+    # Fix 5-minute spacing on ltf_5m_bars
+    for idx, b in enumerate(ltf_5m_bars):
+        b.timestamp_utc = datetime(2026, 12, 21, 8, 30, tzinfo=timezone.utc) + timedelta(minutes=5 * idx)
+
+    now_utc = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)  # 04:00 AM NY
+    res = DailyProfileEngine.evaluate_profile(
+        symbol="XAUUSD",
+        candles_today=htf_bars,
+        current_price=2651.0,
+        pip_size=0.01,
+        now_utc=now_utc,
+        ltf_candles=ltf_5m_bars,
+        ltf_timeframe="5m",
+    )
+    assert res.fvg_low == 2648.0
+    assert res.fvg_high == 2652.0
+    assert res.entry_timeframe == "5m"
+    assert res.signal is not None
+    assert res.signal.action == "BUY"
+    assert res.signal.entry_price == 2650.0
+    assert "FVG Retrace" in res.signal.trigger_rule

@@ -106,55 +106,130 @@ class DailyProfileEngine:
         return True, base_session
 
     @staticmethod
+    def _detect_fvg_or_ob_entry(
+        candles: List[Any],
+        direction: str,
+        start_idx: int = 0,
+    ) -> Dict[str, Any]:
+        """
+        ICT Judas Swing PDF Entry Rule:
+        After MSS, locate a Fair Value Gap (FVG) or Order Block (OB) on 5m/1m
+        and check if price has retraced into that zone for entry.
+        """
+        if len(candles) < 3:
+            return {"found": False, "retraced": False}
+
+        scan_from = max(1, start_idx)
+        fvg_zone: Optional[Tuple[float, float]] = None
+        ob_zone: Optional[Tuple[float, float]] = None
+
+        if direction == "BULLISH":
+            for i in range(scan_from, len(candles) - 1):
+                prev_high = float(candles[i - 1].high)
+                next_low = float(candles[i + 1].low)
+                if next_low > prev_high:
+                    fvg_zone = (prev_high, next_low)
+                c_op = float(candles[i].open)
+                c_cl = float(candles[i].close)
+                if c_cl < c_op:  # last bearish candle before displacement = Bullish OB
+                    ob_zone = (float(candles[i].low), float(candles[i].high))
+        else:
+            for i in range(scan_from, len(candles) - 1):
+                prev_low = float(candles[i - 1].low)
+                next_high = float(candles[i + 1].high)
+                if next_high < prev_low:
+                    fvg_zone = (next_high, prev_low)
+                c_op = float(candles[i].open)
+                c_cl = float(candles[i].close)
+                if c_cl > c_op:  # last bullish candle before displacement = Bearish OB
+                    ob_zone = (float(candles[i].low), float(candles[i].high))
+
+        active_zone = fvg_zone or ob_zone
+        zone_type = "FVG" if fvg_zone else ("OB" if ob_zone else None)
+        if not active_zone:
+            return {"found": False, "retraced": False}
+
+        z_low, z_high = active_zone
+        last_bar = candles[-1]
+        last_low = float(last_bar.low)
+        last_high = float(last_bar.high)
+        last_close = float(last_bar.close)
+
+        # Check if price retraced into the FVG/OB zone on recent bars after MSS
+        recent = candles[max(scan_from, len(candles) - 4):]
+        if direction == "BULLISH":
+            retraced = any(float(b.low) <= z_high and float(b.high) >= z_low for b in recent)
+            entry_price = round((z_low + z_high) / 2.0, 5)
+        else:
+            retraced = any(float(b.high) >= z_low and float(b.low) <= z_high for b in recent)
+            entry_price = round((z_low + z_high) / 2.0, 5)
+
+        return {
+            "found": True,
+            "zone_type": zone_type,
+            "retraced": retraced,
+            "entry_price": entry_price if retraced else round(last_close, 5),
+            "fvg_low": round(fvg_zone[0], 5) if fvg_zone else None,
+            "fvg_high": round(fvg_zone[1], 5) if fvg_zone else None,
+            "ob_low": round(ob_zone[0], 5) if ob_zone else None,
+            "ob_high": round(ob_zone[1], 5) if ob_zone else None,
+            "last_low": last_low,
+            "last_high": last_high,
+        }
+
+    @staticmethod
     def _detect_ltf_confirmation(
         ny_candles: List[Any],
         direction: str,
-    ) -> Tuple[bool, str, Optional[float]]:
+        ltf_label: str = "5m/1m",
+    ) -> Tuple[bool, str, Optional[float], Dict[str, Any]]:
         """
-        Checks NY lower-timeframe (15m / 5m) candles for Market Structure Shift (MSS)
-        and/or Breakout (BO) + Pullback after a London High/Low sweep.
-        Returns (confirmed, reason, structural_invalidation_or_entry).
+        Checks lower-timeframe (5m / 1m / 15m) candles for Market Structure Shift (MSS)
+        followed by Fair Value Gap (FVG) or Order Block (OB) retrace per ICT Judas Swing PDF.
+        Returns (entry_ready, reason, mss_level, zone_info).
         """
+        empty_zone: Dict[str, Any] = {"found": False, "retraced": False}
         if len(ny_candles) < 4:
-            return False, "Awaiting 15m/5m MSS or BO structure", None
+            return False, f"Awaiting {ltf_label} MSS + FVG/OB", None, empty_zone
 
         if direction == "BEARISH":
-            # Find the sweep high candle inside NY
             sweep_idx = max(range(len(ny_candles)), key=lambda i: float(ny_candles[i].high))
             pre_bars = ny_candles[max(0, sweep_idx - 4):sweep_idx + 1]
             post_bars = ny_candles[sweep_idx:]
             if len(post_bars) < 2:
-                return False, "NY swept high — waiting for 15m/5m MSS/BO close below swing low", None
+                return False, f"Swept high — awaiting {ltf_label} Bearish MSS", None, empty_zone
 
-            # Structural swing low formed leading into the sweep
             swing_low = min(float(b.low) for b in pre_bars)
-            mss_bars = [b for b in post_bars[1:] if float(b.close) < swing_low]
-            if not mss_bars:
-                return False, f"NY swept high — awaiting 15m/5m BO+MSS close < {swing_low:.2f}", None
+            mss_indices = [idx for idx in range(sweep_idx + 1, len(ny_candles)) if float(ny_candles[idx].close) < swing_low]
+            if not mss_indices:
+                return False, f"Swept high — awaiting {ltf_label} MSS close < {swing_low:.2f}", None, empty_zone
 
-            mss_bar = mss_bars[-1]
-            # Check if price pulled back slightly or displaced cleanly
-            latest_close = float(ny_candles[-1].close)
-            pulled_back = latest_close >= float(mss_bar.close)
-            label = "15m/5m BO+MSS + Pullback" if pulled_back else "15m/5m BO+MSS Confirmed"
-            return True, label, swing_low
+            mss_idx = mss_indices[0]
+            zone = DailyProfileEngine._detect_fvg_or_ob_entry(ny_candles, "BEARISH", start_idx=max(sweep_idx, mss_idx - 1))
+            if zone["found"] and zone["retraced"]:
+                return True, f"{ltf_label} MSS + {zone['zone_type']} Retrace", swing_low, zone
+            if zone["found"]:
+                return False, f"{ltf_label} MSS confirmed — awaiting retrace to {zone['zone_type']}", swing_low, zone
+            return True, f"{ltf_label} MSS Confirmed", swing_low, empty_zone
         else:
             sweep_idx = min(range(len(ny_candles)), key=lambda i: float(ny_candles[i].low))
             pre_bars = ny_candles[max(0, sweep_idx - 4):sweep_idx + 1]
             post_bars = ny_candles[sweep_idx:]
             if len(post_bars) < 2:
-                return False, "NY swept low — waiting for 15m/5m MSS/BO close above swing high", None
+                return False, f"Swept low — awaiting {ltf_label} Bullish MSS", None, empty_zone
 
             swing_high = max(float(b.high) for b in pre_bars)
-            mss_bars = [b for b in post_bars[1:] if float(b.close) > swing_high]
-            if not mss_bars:
-                return False, f"NY swept low — awaiting 15m/5m BO+MSS close > {swing_high:.2f}", None
+            mss_indices = [idx for idx in range(sweep_idx + 1, len(ny_candles)) if float(ny_candles[idx].close) > swing_high]
+            if not mss_indices:
+                return False, f"Swept low — awaiting {ltf_label} MSS close > {swing_high:.2f}", None, empty_zone
 
-            mss_bar = mss_bars[-1]
-            latest_close = float(ny_candles[-1].close)
-            pulled_back = latest_close <= float(mss_bar.close)
-            label = "15m/5m BO+MSS + Pullback" if pulled_back else "15m/5m BO+MSS Confirmed"
-            return True, label, swing_high
+            mss_idx = mss_indices[0]
+            zone = DailyProfileEngine._detect_fvg_or_ob_entry(ny_candles, "BULLISH", start_idx=max(sweep_idx, mss_idx - 1))
+            if zone["found"] and zone["retraced"]:
+                return True, f"{ltf_label} MSS + {zone['zone_type']} Retrace", swing_high, zone
+            if zone["found"]:
+                return False, f"{ltf_label} MSS confirmed — awaiting retrace to {zone['zone_type']}", swing_high, zone
+            return True, f"{ltf_label} MSS Confirmed", swing_high, empty_zone
 
     @staticmethod
     def _compute_targets_and_rr(
@@ -191,6 +266,8 @@ class DailyProfileEngine:
         current_price: float,
         pip_size: float = 0.01,
         now_utc: Optional[datetime] = None,
+        ltf_candles: Optional[List[Any]] = None,
+        ltf_timeframe: str = "5m",
     ) -> DailyProfileResponse:
         now = now_utc or cls._get_utc_now()
         if now.tzinfo is None:
@@ -344,83 +421,111 @@ class DailyProfileEngine:
         mss_level: Optional[float] = None
         judas_sweep_dir: Optional[str] = None
         judas_mss_reason: Optional[str] = None
+        active_zone_info: Dict[str, Any] = {}
+
+        # Bucket LTF (5m / 1m) candles if supplied, else use intraday candles_today buckets
+        ltf_judas_bars: List[Any] = []
+        ltf_london_bars: List[Any] = []
+        ltf_ny_bars: List[Any] = []
+        for lc in (ltf_candles or []):
+            lts = getattr(lc, "timestamp_utc", None)
+            if not lts:
+                continue
+            if lts.tzinfo is None:
+                lts = lts.replace(tzinfo=timezone.utc)
+            lh_ny = lts.astimezone(NY_TZ).hour
+            if 0 <= lh_ny < 5:
+                ltf_judas_bars.append(lc)
+            if 3 <= lh_ny < 7:
+                ltf_london_bars.append(lc)
+            if 7 <= lh_ny < 16:
+                ltf_ny_bars.append(lc)
+
+        eval_judas = ltf_judas_bars if len(ltf_judas_bars) >= 4 else judas_candles
+        eval_ny = ltf_ny_bars if len(ltf_ny_bars) >= 4 else ny_candles
+        eval_ldn_ny = (ltf_london_bars + ltf_ny_bars) if len(ltf_london_bars) >= 4 else (london_candles + [c for c in ny_candles if c not in london_candles])
+        tf_lbl = ltf_timeframe if (ltf_candles and len(ltf_candles) >= 4) else "15m/5m"
 
         # --- ICT JUDAS SWING (00:00–05:00 AM NY, peak 03:00–05:00 NY London Open) ---
-        # Bullish: false bearish move below NY Midnight Open (00:00 NY) + upward MSS
-        # Bearish: false bullish move above NY Midnight Open (00:00 NY) + downward MSS
+        # Bullish: false bearish move below NY Midnight Open (00:00 NY) + upward MSS + FVG/OB retrace
+        # Bearish: false bullish move above NY Midnight Open (00:00 NY) + downward MSS + FVG/OB retrace
         if ny_midnight_open is not None and len(judas_candles) >= 4 and is_judas_window:
             swept_below_midnight = j_low < ny_midnight_open
             swept_above_midnight = j_high > ny_midnight_open
 
             if swept_below_midnight and current_price > ny_midnight_open:
                 judas_sweep_dir = "BULLISH"
-                ltf_ok, ltf_reason, swing_lvl = cls._detect_ltf_confirmation(judas_candles, "BULLISH")
+                ltf_ok, ltf_reason, swing_lvl, zinfo = cls._detect_ltf_confirmation(eval_judas, "BULLISH", tf_lbl)
                 judas_mss_reason = ltf_reason
-                if ltf_ok:
-                    mss_level = round(swing_lvl, 5) if swing_lvl is not None else None
+                active_zone_info = zinfo
+                if swing_lvl is not None:
+                    mss_level = round(swing_lvl, 5)
                 p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BULLISH
                 if ltf_ok:
-                    p_title = "ICT Judas Swing (Bullish • 00:00-05:00 NY)"
+                    entry_p = zinfo.get("entry_price") if zinfo.get("retraced") else round(current_price, 5)
+                    p_title = f"ICT Judas Swing (Bullish • {tf_lbl} Entry)"
                     p_phase = ProfilePhase.DISPLACEMENT
                     sl = round(j_low - sl_buffer, 5)
                     tp1, tp2, rr = cls._compute_targets_and_rr(
-                        "BUY", current_price, sl, [j_high, asia_box.high or j_high]
+                        "BUY", entry_p, sl, [j_high, asia_box.high or j_high]
                     )
                     summary = (
                         f"ICT Judas Swing: False move below NY Midnight Open ({ny_midnight_open:.2f} → {j_low:.2f}) "
-                        f"during 00:00-05:00 NY + {ltf_reason}. Targeting {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
+                        f"during 00:00-05:00 NY + {ltf_reason}. Entry @ {entry_p:.2f} → {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
                     )
                     if rr >= 1.2:
                         signal = ProfileSignal(
                             action="BUY",
-                            entry_price=round(current_price, 5),
+                            entry_price=round(entry_p, 5),
                             stop_loss=sl,
                             take_profit_1=tp1,
                             take_profit_2=tp2,
                             risk_reward=rr,
-                            confidence=93,
+                            confidence=94,
                             grade="Grade A+",
                             trigger_rule=f"Judas Swing below 00:00 NY Open + {ltf_reason}",
                             invalidation=f"Break below Judas Low {j_low:.2f}",
                         )
                 else:
-                    p_title = "Judas Swing Below 00:00 NY Open (Awaiting MSS)"
+                    p_title = "Judas Swing Below 00:00 NY Open (Awaiting MSS / FVG Retrace)"
                     p_phase = ProfilePhase.MANIPULATION
                     summary = f"False move below NY Midnight Open ({ny_midnight_open:.2f}). {ltf_reason}."
 
             elif swept_above_midnight and current_price < ny_midnight_open:
                 judas_sweep_dir = "BEARISH"
-                ltf_ok, ltf_reason, swing_lvl = cls._detect_ltf_confirmation(judas_candles, "BEARISH")
+                ltf_ok, ltf_reason, swing_lvl, zinfo = cls._detect_ltf_confirmation(eval_judas, "BEARISH", tf_lbl)
                 judas_mss_reason = ltf_reason
-                if ltf_ok:
-                    mss_level = round(swing_lvl, 5) if swing_lvl is not None else None
+                active_zone_info = zinfo
+                if swing_lvl is not None:
+                    mss_level = round(swing_lvl, 5)
                 p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BEARISH
                 if ltf_ok:
-                    p_title = "ICT Judas Swing (Bearish • 00:00-05:00 NY)"
+                    entry_p = zinfo.get("entry_price") if zinfo.get("retraced") else round(current_price, 5)
+                    p_title = f"ICT Judas Swing (Bearish • {tf_lbl} Entry)"
                     p_phase = ProfilePhase.DISPLACEMENT
                     sl = round(j_high + sl_buffer, 5)
                     tp1, tp2, rr = cls._compute_targets_and_rr(
-                        "SELL", current_price, sl, [j_low, asia_box.low or j_low]
+                        "SELL", entry_p, sl, [j_low, asia_box.low or j_low]
                     )
                     summary = (
                         f"ICT Judas Swing: False move above NY Midnight Open ({ny_midnight_open:.2f} → {j_high:.2f}) "
-                        f"during 00:00-05:00 NY + {ltf_reason}. Targeting {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
+                        f"during 00:00-05:00 NY + {ltf_reason}. Entry @ {entry_p:.2f} → {tp1:.2f} / {tp2:.2f} ({rr}:1 R:R)."
                     )
                     if rr >= 1.2:
                         signal = ProfileSignal(
                             action="SELL",
-                            entry_price=round(current_price, 5),
+                            entry_price=round(entry_p, 5),
                             stop_loss=sl,
                             take_profit_1=tp1,
                             take_profit_2=tp2,
                             risk_reward=rr,
-                            confidence=93,
+                            confidence=94,
                             grade="Grade A+",
                             trigger_rule=f"Judas Swing above 00:00 NY Open + {ltf_reason}",
                             invalidation=f"Break above Judas High {j_high:.2f}",
                         )
                 else:
-                    p_title = "Judas Swing Above 00:00 NY Open (Awaiting MSS)"
+                    p_title = "Judas Swing Above 00:00 NY Open (Awaiting MSS / FVG Retrace)"
                     p_phase = ProfilePhase.MANIPULATION
                     summary = f"False move above NY Midnight Open ({ny_midnight_open:.2f}). {ltf_reason}."
 
@@ -444,7 +549,7 @@ class DailyProfileEngine:
 
                 # Case 1A: Bearish New York Reversal (Image 1)
                 if london_bullish_run and ny_swept_london_high and (current_price < l_high):
-                    ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(ny_candles, "BEARISH")
+                    ltf_ok, ltf_reason, _, active_zone_info = cls._detect_ltf_confirmation(eval_ny, "BEARISH", tf_lbl)
                     p_type = DailyProfileType.NY_REVERSAL_BEARISH
                     if ltf_ok:
                         p_title = "New York Reversal (Bearish)"
@@ -475,7 +580,7 @@ class DailyProfileEngine:
 
                 # Case 1B: Bullish New York Reversal (Image 6)
                 elif london_bearish_run and ny_swept_london_low and (current_price > l_low):
-                    ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(ny_candles, "BULLISH")
+                    ltf_ok, ltf_reason, _, active_zone_info = cls._detect_ltf_confirmation(eval_ny, "BULLISH", tf_lbl)
                     p_type = DailyProfileType.NY_REVERSAL_BULLISH
                     if ltf_ok:
                         p_title = "New York Reversal (Bullish)"
@@ -508,7 +613,7 @@ class DailyProfileEngine:
                 elif not london_bullish_run and not london_bearish_run:
                     # Case 2A: Bearish NY Manipulation
                     if (ny_h > max(a_high, l_high)) and (current_price < max(a_high, l_high)):
-                        ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(ny_candles, "BEARISH")
+                        ltf_ok, ltf_reason, _, active_zone_info = cls._detect_ltf_confirmation(eval_ny, "BEARISH", tf_lbl)
                         p_type = DailyProfileType.NY_MANIPULATION_BEARISH
                         p_phase = ProfilePhase.MANIPULATION
                         if ltf_ok:
@@ -538,7 +643,7 @@ class DailyProfileEngine:
 
                     # Case 2B: Bullish NY Manipulation
                     elif (ny_l < min(a_low, l_low)) and (current_price > min(a_low, l_low)):
-                        ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(ny_candles, "BULLISH")
+                        ltf_ok, ltf_reason, _, active_zone_info = cls._detect_ltf_confirmation(eval_ny, "BULLISH", tf_lbl)
                         p_type = DailyProfileType.NY_MANIPULATION_BULLISH
                         p_phase = ProfilePhase.MANIPULATION
                         if ltf_ok:
@@ -572,7 +677,7 @@ class DailyProfileEngine:
             if p_type == DailyProfileType.ACCUMULATION_IN_PROGRESS:
                 if london_swept_al and (l_cl > a_mid) and not ny_swept_london_high:
                     ltf_bars = london_candles + [c for c in ny_candles if c not in london_candles]
-                    ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(ltf_bars, "BULLISH")
+                    ltf_ok, ltf_reason, _, active_zone_info = cls._detect_ltf_confirmation(eval_ldn_ny, "BULLISH", tf_lbl)
                     p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BULLISH
                     if ltf_ok:
                         p_title = "London Manipulation → NY Continuation (Bullish)"
@@ -605,7 +710,7 @@ class DailyProfileEngine:
 
                 elif london_swept_ah and (l_cl < a_mid) and not ny_swept_london_low:
                     ltf_bars = london_candles + [c for c in ny_candles if c not in london_candles]
-                    ltf_ok, ltf_reason, _ = cls._detect_ltf_confirmation(ltf_bars, "BEARISH")
+                    ltf_ok, ltf_reason, _, active_zone_info = cls._detect_ltf_confirmation(eval_ldn_ny, "BEARISH", tf_lbl)
                     p_type = DailyProfileType.LONDON_MANIPULATION_NY_CONTINUATION_BEARISH
                     if ltf_ok:
                         p_title = "London Manipulation → NY Continuation (Bearish)"
@@ -698,21 +803,21 @@ class DailyProfileEngine:
             ),
             JudasStep(
                 step=4,
-                title="Market Structure Shift (MSS / BO)",
+                title=f"MSS + FVG / Order Block ({tf_lbl})",
                 status="DONE" if step4_done else ("ACTIVE" if step3_done else "WAITING"),
-                detail=judas_mss_reason or (signal.trigger_rule if signal else "Awaiting 15m/5m MSS/BO confirmation"),
+                detail=judas_mss_reason or (signal.trigger_rule if signal else f"Awaiting {tf_lbl} MSS + FVG/OB"),
                 price=mss_level,
             ),
             JudasStep(
                 step=5,
-                title="Entry & Risk (10–20p SL / TP1 / TP2)",
-                status="DONE" if step5_done else "WAITING",
+                title="Retrace to FVG/OB · Entry & 10–20p SL",
+                status="DONE" if step5_done else ("ACTIVE" if active_zone_info.get("found") else "WAITING"),
                 detail=(
                     f"{signal.action} @ {signal.entry_price} · SL {signal.stop_loss} · TP1 {signal.take_profit_1}"
                     if signal
-                    else "Waiting for Entry, SL & TP targets"
+                    else ("FVG/OB zone ready — waiting for price retrace" if active_zone_info.get("found") else "Waiting for FVG/OB retrace, SL & TP targets")
                 ),
-                price=signal.entry_price if signal else None,
+                price=signal.entry_price if signal else active_zone_info.get("entry_price"),
             ),
         ]
 
@@ -746,6 +851,11 @@ class DailyProfileEngine:
             judas_high=round(j_high, 5) if j_high is not None else None,
             judas_low=round(j_low, 5) if j_low is not None else None,
             mss_level=mss_level,
+            fvg_high=active_zone_info.get("fvg_high"),
+            fvg_low=active_zone_info.get("fvg_low"),
+            ob_high=active_zone_info.get("ob_high"),
+            ob_low=active_zone_info.get("ob_low"),
+            entry_timeframe=tf_lbl,
             judas_steps=judas_steps,
             asia=asia_box,
             london=london_box,
@@ -768,6 +878,8 @@ class DailyProfileEngine:
         # 1. Fetch instrument from db if db session available
         pip_size = 0.01 if "XAU" in sym or "JPY" in sym else 0.0001
         candles: List[Any] = []
+        ltf_candles: List[Any] = []
+        ltf_tf = "5m"
         current_price = 0.0
 
         if self.db:
@@ -787,8 +899,28 @@ class DailyProfileEngine:
                 res = await self.db.execute(stmt)
                 candles = list(res.scalars().all())
 
+                # Fetch 5m (or 1m fallback) candles for ICT Judas Swing MSS + FVG/OB retrace entry
+                for candidate_tf in ("5m", "1m"):
+                    ltf_stmt = (
+                        select(Candle)
+                        .where(
+                            Candle.instrument_id == inst.id,
+                            Candle.timeframe == candidate_tf,
+                            Candle.timestamp_utc >= start_of_day,
+                        )
+                        .order_by(Candle.timestamp_utc.asc())
+                    )
+                    ltf_res = await self.db.execute(ltf_stmt)
+                    rows = list(ltf_res.scalars().all())
+                    if len(rows) >= 4:
+                        ltf_candles = rows
+                        ltf_tf = candidate_tf
+                        break
+
         # If candles found in DB, use latest close as price
-        if candles:
+        if ltf_candles:
+            current_price = float(ltf_candles[-1].close)
+        elif candles:
             current_price = float(candles[-1].close)
         else:
             # Fallback mock/current price if DB is empty for today yet
@@ -800,4 +932,6 @@ class DailyProfileEngine:
             current_price=current_price,
             pip_size=pip_size,
             now_utc=now_utc,
+            ltf_candles=ltf_candles,
+            ltf_timeframe=ltf_tf,
         )

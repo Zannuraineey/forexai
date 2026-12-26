@@ -434,6 +434,11 @@ class _DerivChartWidgetState extends State<DerivChartWidget> {
     addChip('JH', dp.judasHigh, const Color(0xFFAB47BC));
     addChip('JL', dp.judasLow, const Color(0xFFAB47BC));
     addChip('MSS', dp.mssLevel, AppTheme.accent);
+    if (dp.fvgLow != null && dp.fvgHigh != null) {
+      addChip('FVG', (dp.fvgLow! + dp.fvgHigh!) / 2, const Color(0xFFFFCA28));
+    } else if (dp.obLow != null && dp.obHigh != null) {
+      addChip('OB', (dp.obLow! + dp.obHigh!) / 2, const Color(0xFFFFCA28));
+    }
     if (dp.signal != null && (dp.signal!.isBuy || dp.signal!.isSell)) {
       addChip(dp.signal!.action, dp.signal!.entryPrice, AppTheme.upGreen);
       addChip('SL', dp.signal!.stopLoss, AppTheme.downRed);

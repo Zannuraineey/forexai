@@ -1141,6 +1141,10 @@ class _CandleChartPainter extends CustomPainter {
       includeLevel(dp.judasHigh);
       includeLevel(dp.judasLow);
       includeLevel(dp.mssLevel);
+      includeLevel(dp.fvgHigh);
+      includeLevel(dp.fvgLow);
+      includeLevel(dp.obHigh);
+      includeLevel(dp.obLow);
       if (dp.signal != null && (dp.signal!.isBuy || dp.signal!.isSell)) {
         includeLevel(dp.signal!.stopLoss);
         includeLevel(dp.signal!.takeProfit1);
@@ -1243,10 +1247,43 @@ class _CandleChartPainter extends CustomPainter {
     }
 
     if (dp != null) {
+      // Draw FVG or Order Block entry zone box just like ICT Judas Swing PDF
+      final zHigh = dp.fvgHigh ?? dp.obHigh;
+      final zLow = dp.fvgLow ?? dp.obLow;
+      final zLabel = (dp.fvgHigh != null) ? 'FVG ENTRY ZONE' : 'OB ENTRY ZONE';
+      if (zHigh != null && zLow != null) {
+        final yTop = yForPrice(zHigh).clamp(4.0, size.height - 6.0);
+        final yBot = yForPrice(zLow).clamp(4.0, size.height - 6.0);
+        final boxRect = Rect.fromLTRB(size.width * 0.45, yTop, size.width - 56, yBot);
+        canvas.drawRect(
+          boxRect,
+          Paint()..color = const Color(0xFFFFCA28).withValues(alpha: 0.22),
+        );
+        canvas.drawRect(
+          boxRect,
+          Paint()
+            ..color = const Color(0xFFFFCA28).withValues(alpha: 0.75)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.0,
+        );
+        final ztp = TextPainter(
+          text: TextSpan(
+            text: zLabel,
+            style: const TextStyle(
+              fontSize: 8.0,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFFFFCA28),
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        ztp.paint(canvas, Offset(size.width * 0.47, (yTop - 10).clamp(0.0, size.height - 12)));
+      }
+
       drawLevelLine(dp.midnightOpen, '00:00 NY OPEN', const Color(0xFFFFA726));
       drawLevelLine(dp.judasHigh, 'JUDAS HIGH', const Color(0xFFAB47BC));
       drawLevelLine(dp.judasLow, 'JUDAS LOW', const Color(0xFFAB47BC));
-      drawLevelLine(dp.mssLevel, 'MSS / BO', AppTheme.accent, dashed: false);
+      drawLevelLine(dp.mssLevel, 'MSS (${dp.entryTimeframe ?? '5m'})', AppTheme.accent, dashed: false);
       if (dp.signal != null && (dp.signal!.isBuy || dp.signal!.isSell)) {
         drawLevelLine(dp.signal!.entryPrice, 'ENTRY ${dp.signal!.action}', AppTheme.upGreen, dashed: false);
         drawLevelLine(dp.signal!.stopLoss, 'SL', AppTheme.downRed);

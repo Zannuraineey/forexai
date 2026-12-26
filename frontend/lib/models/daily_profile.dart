@@ -170,6 +170,11 @@ class DailyProfile {
   final double? judasHigh;
   final double? judasLow;
   final double? mssLevel;
+  final double? fvgHigh;
+  final double? fvgLow;
+  final double? obHigh;
+  final double? obLow;
+  final String? entryTimeframe;
   final List<JudasStep> judasSteps;
   final SessionBox asia;
   final SessionBox london;
@@ -198,6 +203,11 @@ class DailyProfile {
     this.judasHigh,
     this.judasLow,
     this.mssLevel,
+    this.fvgHigh,
+    this.fvgLow,
+    this.obHigh,
+    this.obLow,
+    this.entryTimeframe,
     this.judasSteps = const [],
     required this.asia,
     required this.london,
@@ -269,6 +279,11 @@ class DailyProfile {
       judasHigh: (json['judas_high'] as num?)?.toDouble(),
       judasLow: (json['judas_low'] as num?)?.toDouble(),
       mssLevel: (json['mss_level'] as num?)?.toDouble(),
+      fvgHigh: (json['fvg_high'] as num?)?.toDouble(),
+      fvgLow: (json['fvg_low'] as num?)?.toDouble(),
+      obHigh: (json['ob_high'] as num?)?.toDouble(),
+      obLow: (json['ob_low'] as num?)?.toDouble(),
+      entryTimeframe: json['entry_timeframe']?.toString(),
       judasSteps: steps,
       asia: SessionBox.fromJson(Map<String, dynamic>.from(json['asia'] ?? {})),
       london: SessionBox.fromJson(Map<String, dynamic>.from(json['london'] ?? {})),

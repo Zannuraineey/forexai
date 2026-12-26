@@ -92,6 +92,11 @@ class DailyProfileResponse(BaseModel):
     judas_high: Optional[float] = None
     judas_low: Optional[float] = None
     mss_level: Optional[float] = None
+    fvg_high: Optional[float] = None
+    fvg_low: Optional[float] = None
+    ob_high: Optional[float] = None
+    ob_low: Optional[float] = None
+    entry_timeframe: Optional[str] = None
     judas_steps: List[JudasStep] = Field(default_factory=list)
     asia: SessionBox
     london: SessionBox
