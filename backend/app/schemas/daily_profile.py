@@ -77,6 +77,7 @@ class DailyProfileResponse(BaseModel):
     timestamp_utc: datetime
     ny_time: Optional[str] = None
     judas_swing_window_active: bool = False
+    market_open: bool = True
     asset_class: str = "FOREX"
     session_note: Optional[str] = None
     current_session: str

@@ -342,12 +342,21 @@ class _MarketsScreenState extends State<MarketsScreen> {
               final profile = _profilesBySymbol[item.symbol.toUpperCase()];
               final signal = profile?.signal;
               final hasSignal = signal != null && (signal.isBuy || signal.isSell);
-              final profileLabel = hasSignal
-                  ? '${signal.action} · ${profile!.shortProfileLabel}'
-                  : (profile?.shortProfileLabel ?? 'Monitoring');
-              final profileColor = hasSignal
-                  ? (signal.isBuy ? AppTheme.upGreen : AppTheme.downRed)
-                  : AppTheme.textMuted;
+              final isMarketOpen = profile?.marketOpen ?? true;
+              final profileLabel = !isMarketOpen
+                  ? (profile?.currentSession ?? 'CLOSED')
+                  : (hasSignal
+                      ? '${signal.action} · ${profile!.shortProfileLabel}'
+                      : (profile != null && profile.currentSession.isNotEmpty
+                          ? profile.currentSession
+                          : 'Monitoring'));
+              final profileColor = !isMarketOpen
+                  ? AppTheme.textMuted
+                  : (hasSignal
+                      ? (signal.isBuy ? AppTheme.upGreen : AppTheme.downRed)
+                      : (profile?.judasSwingWindowActive == true
+                          ? const Color(0xFFFFA726)
+                          : AppTheme.textSecondary));
 
               return InkWell(
                 onTap: () => widget.onSelectInstrumentForAnalysis(item.symbol),

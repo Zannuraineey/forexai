@@ -74,6 +74,38 @@ class DailyProfileEngine:
         )
 
     @staticmethod
+    def _check_market_open_and_window(
+        symbol: str,
+        asset_class: str,
+        now_ny: datetime,
+        base_session: str,
+    ) -> Tuple[bool, str]:
+        """Returns (is_market_open, pair_specific_session_label) for the instrument."""
+        sym = symbol.upper()
+        wd = now_ny.weekday()  # 0=Mon .. 4=Fri, 5=Sat, 6=Sun
+        h = now_ny.hour
+        m = now_ny.minute
+
+        if asset_class in ("CRYPTO", "SYNTHETIC"):
+            return True, base_session
+
+        # Forex & Metals weekend closure: Fri 17:00 NY -> Sun 17:00/18:00 NY
+        if wd == 5 or (wd == 4 and h >= 17) or (wd == 6 and (h < 17 or (asset_class == "METALS" and h < 18))):
+            return False, "WEEKEND CLOSED"
+
+        # Metals daily COMEX/spot rollover pause: 17:00-18:00 NY
+        if asset_class == "METALS" and h == 17:
+            return False, "ROLLOVER BREAK (17:00-18:00 NY)"
+
+        # Pair-specific high-liquidity NY sub-windows
+        if asset_class == "METALS" and ((h == 8 and m >= 20) or h == 9):
+            return True, f"{base_session} · COMEX GOLD"
+        if "CAD" in sym and ((h == 8 and m >= 30) or h == 9):
+            return True, f"{base_session} · US/CAD MACRO"
+
+        return True, base_session
+
+    @staticmethod
     def _detect_ltf_confirmation(
         ny_candles: List[Any],
         direction: str,
@@ -304,6 +336,9 @@ class DailyProfileEngine:
         has_ny = bool(ny_box.high and ny_box.low)
 
         asset_class, sl_buffer, session_note = cls._get_asset_profile_meta(symbol, pip_size)
+        market_open, current_session_name = cls._check_market_open_and_window(
+            symbol, asset_class, now_ny, current_session_name
+        )
         j_high: Optional[float] = max(float(c.high) for c in judas_candles) if judas_candles else None
         j_low: Optional[float] = min(float(c.low) for c in judas_candles) if judas_candles else None
         mss_level: Optional[float] = None
@@ -681,13 +716,22 @@ class DailyProfileEngine:
             ),
         ]
 
+        # Do not emit live BUY/SELL triggers while market is in weekend/rollover closure
+        if not market_open:
+            signal = None
+            p_type = DailyProfileType.ACCUMULATION_IN_PROGRESS
+            p_title = f"{symbol.upper()} · {current_session_name}"
+            p_phase = ProfilePhase.ACCUMULATION
+            summary = f"{symbol.upper()} is currently in {current_session_name}. Signal generation resumes when market opens."
+
         return DailyProfileResponse(
             symbol=symbol.upper(),
             current_price=round(current_price, 5),
             pip_size=pip_size,
             timestamp_utc=now,
             ny_time=now_ny.strftime("%Y-%m-%d %H:%M %Z"),
-            judas_swing_window_active=is_judas_window,
+            judas_swing_window_active=is_judas_window and market_open,
+            market_open=market_open,
             asset_class=asset_class,
             session_note=session_note,
             current_session=current_session_name,

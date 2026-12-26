@@ -295,3 +295,25 @@ def test_ict_judas_swing_midnight_ny_open_and_london_window():
     assert res.signal is not None
     assert res.signal.action == "BUY"
     assert "00:00 NY Open" in res.signal.trigger_rule
+
+
+def test_per_pair_window_xauusd_vs_usdcad_and_rollover():
+    from app.services.daily_profile.daily_profile_engine import DailyProfileEngine
+
+    # 2026-12-21 13:35 UTC == 08:35 AM NY (EST) -> COMEX Gold for XAUUSD, US/CAD Macro for USDCAD
+    ny_open_utc = datetime(2026, 12, 21, 13, 35, tzinfo=timezone.utc)
+    xau_res = DailyProfileEngine.evaluate_profile("XAUUSD", [], 2650.0, 0.01, now_utc=ny_open_utc)
+    cad_res = DailyProfileEngine.evaluate_profile("USDCAD", [], 1.3850, 0.0001, now_utc=ny_open_utc)
+    assert xau_res.market_open is True
+    assert "COMEX GOLD" in xau_res.current_session
+    assert cad_res.market_open is True
+    assert "US/CAD MACRO" in cad_res.current_session
+
+    # 2026-12-21 22:15 UTC == 17:15 NY (EST) -> Metals Rollover Break, Crypto still 24/7 open
+    rollover_utc = datetime(2026, 12, 21, 22, 15, tzinfo=timezone.utc)
+    xau_roll = DailyProfileEngine.evaluate_profile("XAUUSD", [], 2650.0, 0.01, now_utc=rollover_utc)
+    btc_roll = DailyProfileEngine.evaluate_profile("BTCUSD", [], 95000.0, 0.01, now_utc=rollover_utc)
+    assert xau_roll.market_open is False
+    assert "ROLLOVER BREAK" in xau_roll.current_session
+    assert xau_roll.signal is None
+    assert btc_roll.market_open is True

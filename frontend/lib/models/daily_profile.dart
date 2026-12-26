@@ -155,6 +155,7 @@ class DailyProfile {
   final String timestampUtc;
   final String? nyTime;
   final bool judasSwingWindowActive;
+  final bool marketOpen;
   final String assetClass;
   final String? sessionNote;
   final String currentSession;
@@ -182,6 +183,7 @@ class DailyProfile {
     required this.timestampUtc,
     this.nyTime,
     this.judasSwingWindowActive = false,
+    this.marketOpen = true,
     this.assetClass = 'FOREX',
     this.sessionNote,
     required this.currentSession,
@@ -252,6 +254,7 @@ class DailyProfile {
       timestampUtc: json['timestamp_utc']?.toString() ?? '',
       nyTime: json['ny_time']?.toString(),
       judasSwingWindowActive: json['judas_swing_window_active'] == true,
+      marketOpen: json['market_open'] != false,
       assetClass: json['asset_class']?.toString() ?? 'FOREX',
       sessionNote: json['session_note']?.toString(),
       currentSession: json['current_session']?.toString() ?? '',
