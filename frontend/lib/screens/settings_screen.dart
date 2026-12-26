@@ -747,42 +747,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 10),
 
           // Model Selection Dropdown
-          DropdownButtonFormField<String>(
-            isExpanded: true,
-            value: _isCustomModel ? 'CUSTOM_MODEL' : _selectedModelId,
-            dropdownColor: AppTheme.surface,
-            decoration: InputDecoration(
-              isDense: true,
-              filled: true,
-              fillColor: AppTheme.background,
-              labelText: 'Reasoning Model',
-              labelStyle: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: const BorderSide(color: AppTheme.border)),
-            ),
-            items: [
-              ...activeProvider.models.map((m) {
-                return DropdownMenuItem<String>(
-                  value: m.id,
-                  child: Text('${m.name} (${m.id})', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: AppTheme.textPrimary)),
-                );
-              }),
-              const DropdownMenuItem<String>(
-                value: 'CUSTOM_MODEL',
-                child: Text('Custom Model ID...', style: TextStyle(fontSize: 12, color: AppTheme.accent)),
-              ),
-            ],
-            onChanged: (val) {
-              if (val != null) {
-                setState(() {
-                  if (val == 'CUSTOM_MODEL') {
-                    _isCustomModel = true;
-                  } else {
-                    _isCustomModel = false;
-                    _selectedModelId = val;
+          Builder(
+            builder: (context) {
+              final seenModelIds = <String>{};
+              final uniqueModels = activeProvider.models.where((m) => seenModelIds.add(m.id)).toList();
+              final currentVal = _isCustomModel
+                  ? 'CUSTOM_MODEL'
+                  : (seenModelIds.contains(_selectedModelId) ? _selectedModelId : 'CUSTOM_MODEL');
+              return DropdownButtonFormField<String>(
+                isExpanded: true,
+                value: currentVal,
+                dropdownColor: AppTheme.surface,
+                decoration: InputDecoration(
+                  isDense: true,
+                  filled: true,
+                  fillColor: AppTheme.background,
+                  labelText: 'Reasoning Model',
+                  labelStyle: const TextStyle(fontSize: 11, color: AppTheme.textSecondary),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: const BorderSide(color: AppTheme.border)),
+                ),
+                items: [
+                  ...uniqueModels.map((m) {
+                    return DropdownMenuItem<String>(
+                      value: m.id,
+                      child: Text('${m.name} (${m.id})', overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: AppTheme.textPrimary)),
+                    );
+                  }),
+                  const DropdownMenuItem<String>(
+                    value: 'CUSTOM_MODEL',
+                    child: Text('Custom Model ID...', style: TextStyle(fontSize: 12, color: AppTheme.accent)),
+                  ),
+                ],
+                onChanged: (val) {
+                  if (val != null) {
+                    setState(() {
+                      if (val == 'CUSTOM_MODEL') {
+                        _isCustomModel = true;
+                      } else {
+                        _isCustomModel = false;
+                        _selectedModelId = val;
+                      }
+                    });
                   }
-                });
-              }
+                },
+              );
             },
           ),
 
