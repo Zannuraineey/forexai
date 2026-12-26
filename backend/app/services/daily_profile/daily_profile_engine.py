@@ -110,38 +110,45 @@ class DailyProfileEngine:
         candles: List[Any],
         direction: str,
         start_idx: int = 0,
+        mss_idx: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         ICT Judas Swing PDF Entry Rule:
-        After MSS, locate a Fair Value Gap (FVG) or Order Block (OB) on 5m/1m
-        and check if price has retraced into that zone for entry.
+        After MSS, locate the Fair Value Gap (FVG) created by the MSS impulse
+        and/or the Order Block (OB = last opposite candle immediately before MSS)
+        on 15m/5m/1m, and check if price has retraced into that zone.
         """
         if len(candles) < 3:
             return {"found": False, "retraced": False}
 
-        scan_from = max(1, start_idx)
+        pivot = mss_idx if mss_idx is not None else max(1, start_idx)
+        fvg_start = max(1, min(start_idx, pivot - 2))
+        fvg_end = min(len(candles) - 1, pivot + 3)
+        ob_start = max(0, min(start_idx, pivot - 5))
+        ob_end = min(len(candles), pivot + 1)
+
         fvg_zone: Optional[Tuple[float, float]] = None
         ob_zone: Optional[Tuple[float, float]] = None
 
         if direction == "BULLISH":
-            for i in range(scan_from, len(candles) - 1):
+            for i in range(fvg_start, fvg_end):
                 prev_high = float(candles[i - 1].high)
                 next_low = float(candles[i + 1].low)
                 if next_low > prev_high:
                     fvg_zone = (prev_high, next_low)
-                c_op = float(candles[i].open)
-                c_cl = float(candles[i].close)
-                if c_cl < c_op:  # last bearish candle before displacement = Bullish OB
+            # Bullish OB = last bearish candle before the bullish MSS impulse
+            for i in range(ob_start, ob_end):
+                if float(candles[i].close) < float(candles[i].open):
                     ob_zone = (float(candles[i].low), float(candles[i].high))
         else:
-            for i in range(scan_from, len(candles) - 1):
+            for i in range(fvg_start, fvg_end):
                 prev_low = float(candles[i - 1].low)
                 next_high = float(candles[i + 1].high)
                 if next_high < prev_low:
                     fvg_zone = (next_high, prev_low)
-                c_op = float(candles[i].open)
-                c_cl = float(candles[i].close)
-                if c_cl > c_op:  # last bullish candle before displacement = Bearish OB
+            # Bearish OB = last bullish candle before the bearish MSS impulse
+            for i in range(ob_start, ob_end):
+                if float(candles[i].close) > float(candles[i].open):
                     ob_zone = (float(candles[i].low), float(candles[i].high))
 
         active_zone = fvg_zone or ob_zone
@@ -156,7 +163,7 @@ class DailyProfileEngine:
         last_close = float(last_bar.close)
 
         # Check if price retraced into the FVG/OB zone on recent bars after MSS
-        recent = candles[max(scan_from, len(candles) - 4):]
+        recent = candles[max(fvg_start, len(candles) - 4):]
         if direction == "BULLISH":
             retraced = any(float(b.low) <= z_high and float(b.high) >= z_low for b in recent)
             entry_price = round((z_low + z_high) / 2.0, 5)
@@ -205,7 +212,7 @@ class DailyProfileEngine:
                 return False, f"Swept high — awaiting {ltf_label} MSS close < {swing_low:.2f}", None, empty_zone
 
             mss_idx = mss_indices[0]
-            zone = DailyProfileEngine._detect_fvg_or_ob_entry(ny_candles, "BEARISH", start_idx=max(sweep_idx, mss_idx - 1))
+            zone = DailyProfileEngine._detect_fvg_or_ob_entry(ny_candles, "BEARISH", start_idx=sweep_idx, mss_idx=mss_idx)
             if zone["found"] and zone["retraced"]:
                 return True, f"{ltf_label} MSS + {zone['zone_type']} Retrace", swing_low, zone
             if zone["found"]:
@@ -224,7 +231,7 @@ class DailyProfileEngine:
                 return False, f"Swept low — awaiting {ltf_label} MSS close > {swing_high:.2f}", None, empty_zone
 
             mss_idx = mss_indices[0]
-            zone = DailyProfileEngine._detect_fvg_or_ob_entry(ny_candles, "BULLISH", start_idx=max(sweep_idx, mss_idx - 1))
+            zone = DailyProfileEngine._detect_fvg_or_ob_entry(ny_candles, "BULLISH", start_idx=sweep_idx, mss_idx=mss_idx)
             if zone["found"] and zone["retraced"]:
                 return True, f"{ltf_label} MSS + {zone['zone_type']} Retrace", swing_high, zone
             if zone["found"]:
@@ -914,11 +921,8 @@ class DailyProfileEngine:
 
                 candles = await _load_tf_today(timeframe, allow_fetch=True)
 
-                # Prioritize user's selected LTF (1m/5m) when chosen, otherwise check 5m -> 1m -> 15m
-                candidates = (
-                    [timeframe, "5m", "15m"] if timeframe == "1m"
-                    else ["5m", "1m", "15m"]
-                )
+                # Evaluate the user's selected timeframe (15m / 5m / 1m) first so chart markings match it
+                candidates = [timeframe, "5m", "15m", "1m"] if timeframe in ("1m", "5m", "15m") else ["5m", "15m", "1m"]
                 seen_tf = set()
                 for candidate_tf in candidates:
                     if candidate_tf in seen_tf:

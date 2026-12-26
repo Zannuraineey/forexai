@@ -31,6 +31,8 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
   bool _useDerivChart = true;
   bool _sessionAlarmEnabled = true;
   String? _lastAlarmedSessionKey;
+  int _visibleCandleCount = 60;
+  int _panOffset = 0;
 
   bool _isLoading = true;
   String? _errorMessage;
@@ -88,7 +90,7 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
       final candlesFuture = ApiService.getCandles(
         _selectedSymbol,
         _selectedTimeframe,
-        limit: 60,
+        limit: 180,
       ).catchError((_) => <CandleModel>[]);
 
       final sessionFuture = ApiService.getCurrentSession()
@@ -433,6 +435,32 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
                   ),
                 ),
                 InkWell(
+                  onTap: () => setState(() => _visibleCandleCount = (_visibleCandleCount - 15).clamp(20, 180)),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                    child: Icon(Icons.zoom_in_rounded, size: 15, color: AppTheme.textSecondary),
+                  ),
+                ),
+                InkWell(
+                  onTap: () => setState(() => _visibleCandleCount = (_visibleCandleCount + 20).clamp(20, 180)),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                    child: Icon(Icons.zoom_out_rounded, size: 15, color: AppTheme.textSecondary),
+                  ),
+                ),
+                if (_panOffset != 0 || _visibleCandleCount != 60)
+                  InkWell(
+                    onTap: () => setState(() {
+                      _visibleCandleCount = 60;
+                      _panOffset = 0;
+                    }),
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                      child: Text('Fit', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.accent)),
+                    ),
+                  ),
+                const SizedBox(width: 4),
+                InkWell(
                   onTap: () => setState(() => _useDerivChart = true),
                   child: const Row(
                     children: [
@@ -453,17 +481,30 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
                 : Padding(
                     padding: const EdgeInsets.fromLTRB(8, 8, 6, 8),
                     child: LayoutBuilder(
-                      builder: (context, constraints) => InteractiveViewer(
-                        minScale: 1.0,
-                        maxScale: 4.0,
-                        boundaryMargin: const EdgeInsets.all(20),
-                        child: CustomPaint(
-                          size: Size(constraints.maxWidth, constraints.maxHeight),
-                          painter: _CandleChartPainter(
-                            candles: _candles,
-                            dailyProfile: _dailyProfile,
-                            symbol: _selectedSymbol,
-                            timeframe: _selectedTimeframe,
+                      builder: (context, constraints) => GestureDetector(
+                        onHorizontalDragUpdate: (details) {
+                          if (_candles.length <= _visibleCandleCount) return;
+                          final step = (-details.delta.dx / 6).round();
+                          if (step == 0) return;
+                          setState(() {
+                            final maxOffset = (_candles.length - _visibleCandleCount).clamp(0, 180);
+                            _panOffset = (_panOffset - step).clamp(0, maxOffset);
+                          });
+                        },
+                        child: InteractiveViewer(
+                          minScale: 1.0,
+                          maxScale: 4.0,
+                          boundaryMargin: const EdgeInsets.all(20),
+                          child: CustomPaint(
+                            size: Size(constraints.maxWidth, constraints.maxHeight),
+                            painter: _CandleChartPainter(
+                              candles: _candles,
+                              dailyProfile: _dailyProfile,
+                              symbol: _selectedSymbol,
+                              timeframe: _selectedTimeframe,
+                              visibleCount: _visibleCandleCount,
+                              panOffset: _panOffset,
+                            ),
                           ),
                         ),
                       ),
@@ -1147,12 +1188,16 @@ class _CandleChartPainter extends CustomPainter {
   final DailyProfile? dailyProfile;
   final String symbol;
   final String timeframe;
+  final int visibleCount;
+  final int panOffset;
 
   _CandleChartPainter({
     required this.candles,
     this.dailyProfile,
     this.symbol = '',
     this.timeframe = '15m',
+    this.visibleCount = 60,
+    this.panOffset = 0,
   });
 
   String _fmtAxis(double p) {
@@ -1170,7 +1215,9 @@ class _CandleChartPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (candles.isEmpty || size.width <= 80 || size.height <= 40) return;
 
-    final visibleCandles = candles.length > 48 ? candles.sublist(candles.length - 48) : candles;
+    final endIdx = (candles.length - panOffset).clamp(1, candles.length);
+    final startIdx = (endIdx - visibleCount).clamp(0, endIdx - 1);
+    final visibleCandles = candles.sublist(startIdx, endIdx);
     double candleMin = visibleCandles.first.low;
     double candleMax = visibleCandles.first.high;
 
