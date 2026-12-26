@@ -1247,38 +1247,101 @@ class _CandleChartPainter extends CustomPainter {
     }
 
     if (dp != null) {
-      // Draw FVG or Order Block entry zone box just like ICT Judas Swing PDF
-      final zHigh = dp.fvgHigh ?? dp.obHigh;
-      final zLow = dp.fvgLow ?? dp.obLow;
-      final zLabel = (dp.fvgHigh != null) ? 'FVG ENTRY ZONE' : 'OB ENTRY ZONE';
-      if (zHigh != null && zLow != null) {
+      // 1. Mark FALSE MOVE (Run above or below 00:00 NY Opening Price) directly on the sweep candle
+      if (dp.midnightOpen != null && (dp.judasLow != null || dp.judasHigh != null)) {
+        final openPrice = dp.midnightOpen!;
+        final isBullishSweep = dp.signal?.isBuy == true ||
+            dp.profileType.contains('BULLISH') ||
+            (dp.judasLow != null && dp.judasLow! < openPrice && (dp.judasHigh == null || (openPrice - dp.judasLow!) >= (dp.judasHigh! - openPrice)));
+        final sweepExtreme = isBullishSweep ? dp.judasLow : dp.judasHigh;
+
+        if (sweepExtreme != null) {
+          int sweepIdx = 0;
+          for (int i = 0; i < visibleCandles.length; i++) {
+            if (isBullishSweep && visibleCandles[i].low <= visibleCandles[sweepIdx].low) {
+              sweepIdx = i;
+            } else if (!isBullishSweep && visibleCandles[i].high >= visibleCandles[sweepIdx].high) {
+              sweepIdx = i;
+            }
+          }
+          final sx = (sweepIdx * candleWidth) + (candleWidth / 2);
+          final yOpen = yForPrice(openPrice).clamp(6.0, size.height - 8.0);
+          final yExt = yForPrice(sweepExtreme).clamp(6.0, size.height - 8.0);
+          final fmRect = Rect.fromLTRB(
+            (sx - candleWidth * 2.2).clamp(0.0, size.width - 58),
+            isBullishSweep ? yOpen : yExt,
+            (sx + candleWidth * 2.2).clamp(0.0, size.width - 58),
+            isBullishSweep ? yExt : yOpen,
+          );
+          canvas.drawRect(
+            fmRect,
+            Paint()..color = const Color(0xFFAB47BC).withValues(alpha: 0.18),
+          );
+          canvas.drawRect(
+            fmRect,
+            Paint()
+              ..color = const Color(0xFFAB47BC).withValues(alpha: 0.75)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.0,
+          );
+          final fmPaint = Paint()
+            ..color = const Color(0xFFAB47BC)
+            ..strokeWidth = 1.6;
+          canvas.drawLine(Offset(sx, yOpen), Offset(sx, yExt), fmPaint);
+          canvas.drawCircle(Offset(sx, yExt), 3.0, fmPaint);
+
+          final fmText = isBullishSweep ? 'FALSE MOVE (RUN BELOW OPEN)' : 'FALSE MOVE (RUN ABOVE OPEN)';
+          final fmTp = TextPainter(
+            text: TextSpan(
+              text: fmText,
+              style: TextStyle(
+                fontSize: 8.0,
+                fontWeight: FontWeight.w800,
+                color: const Color(0xFFE1BEE7),
+                backgroundColor: const Color(0xFF4A148C).withValues(alpha: 0.85),
+              ),
+            ),
+            textDirection: TextDirection.ltr,
+          )..layout();
+          final labelX = sx.clamp(4.0, (size.width - 58 - fmTp.width).clamp(4.0, size.width));
+          final labelY = isBullishSweep
+              ? (yExt + 3).clamp(0.0, size.height - 12)
+              : (yExt - 13).clamp(0.0, size.height - 12);
+          fmTp.paint(canvas, Offset(labelX, labelY));
+        }
+      }
+
+      // 2. Draw FVG and/or Order Block entry zone box directly on chart
+      void drawZoneBox(double? zHigh, double? zLow, String label, Color color) {
+        if (zHigh == null || zLow == null) return;
         final yTop = yForPrice(zHigh).clamp(4.0, size.height - 6.0);
         final yBot = yForPrice(zLow).clamp(4.0, size.height - 6.0);
-        final boxRect = Rect.fromLTRB(size.width * 0.45, yTop, size.width - 56, yBot);
-        canvas.drawRect(
-          boxRect,
-          Paint()..color = const Color(0xFFFFCA28).withValues(alpha: 0.22),
-        );
+        final boxRect = Rect.fromLTRB(size.width * 0.45, yTop, size.width - 58, yBot);
+        canvas.drawRect(boxRect, Paint()..color = color.withValues(alpha: 0.22));
         canvas.drawRect(
           boxRect,
           Paint()
-            ..color = const Color(0xFFFFCA28).withValues(alpha: 0.75)
+            ..color = color.withValues(alpha: 0.85)
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.0,
         );
         final ztp = TextPainter(
           text: TextSpan(
-            text: zLabel,
-            style: const TextStyle(
+            text: label,
+            style: TextStyle(
               fontSize: 8.0,
               fontWeight: FontWeight.w800,
-              color: Color(0xFFFFCA28),
+              color: color,
+              backgroundColor: AppTheme.surface.withValues(alpha: 0.85),
             ),
           ),
           textDirection: TextDirection.ltr,
         )..layout();
         ztp.paint(canvas, Offset(size.width * 0.47, (yTop - 10).clamp(0.0, size.height - 12)));
       }
+
+      drawZoneBox(dp.fvgHigh, dp.fvgLow, 'FVG', const Color(0xFFFFCA28));
+      drawZoneBox(dp.obHigh, dp.obLow, 'OB', const Color(0xFF26C6DA));
 
       drawLevelLine(dp.midnightOpen, '00:00 NY OPEN', const Color(0xFFFFA726));
       drawLevelLine(dp.judasHigh, 'JUDAS HIGH', const Color(0xFFAB47BC));
