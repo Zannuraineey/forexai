@@ -203,6 +203,50 @@ flutter analyze
 
 ---
 
-## Deployment (Railway)
+## Deployment
 
-Pushing to `main` on `https://github.com/Zannuraineey/forexai.git` triggers automatic Docker deployment via [Dockerfile](Dockerfile) and [railway.json](railway.json) with `/health` readiness checks.
+### Option A: Free Cloud Hosting (Render + Neon PostgreSQL + UptimeRobot)
+
+#### Step 1: Create a Permanent Free PostgreSQL Database (Neon)
+Render's free PostgreSQL expires after 30 days, so use **Neon** for a permanent free database:
+1. Sign up free at **neon.tech** and create a new project.
+2. Copy the PostgreSQL connection string (`postgresql://...`).
+   - Note: [database.py](backend/app/core/database.py) automatically converts `postgresql://` to `postgresql+asyncpg://`, converts `sslmode=require` to `ssl=require`, and strips unsupported `channel_binding=require`.
+
+#### Step 2: Deploy the Backend on Render
+1. Push this repository to your GitHub account.
+2. Go to **dashboard.render.com** → **New +** → **Web Service** (or **Blueprint** using [render.yaml](render.yaml)).
+3. If creating a Web Service manually:
+   - **Runtime:** `Docker`
+   - **Dockerfile Path:** `backend/Dockerfile`
+   - **Docker Context:** `backend`
+   - **Health Check Path:** `/health`
+   - **Plan:** `Free`
+4. Under **Environment Variables**, add:
+   - `ENVIRONMENT` = `production`
+   - `DATABASE_URL` = `<your Neon connection string>`
+   - `DERIV_APP_ID` = `1089`
+   - `DERIV_WS_URL` = `wss://api.derivws.com/trading/v1/options/ws/public`
+   - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_ENABLED=True`, `TELEGRAM_RBP_THREAD_ID`, `TELEGRAM_PROFILE_THREAD_ID`
+   - `FIREBASE_SERVICE_ACCOUNT_BASE64` (for FCM push)
+5. Deploy and verify `https://<your-service>.onrender.com/health` returns `"status": "ok"` and `"database": {"status": "healthy"}`.
+
+#### Step 3: Keep Render Awake 24/7 (UptimeRobot)
+Render's free web service sleeps after 15 minutes with no HTTP traffic, which pauses background scanners.
+1. Create a free account at **uptimerobot.com**.
+2. Click **Add New Monitor** → **HTTP(s)**.
+3. Enter `https://<your-service>.onrender.com/health`.
+4. Set **Monitoring Interval** to **`5 minutes`** and save.
+
+#### Step 4: Point the Flutter App to Your Backend
+1. Open [api_service.dart](frontend/lib/services/api_service.dart) and update `baseUrl` and `candidateUrls` to `https://<your-service>.onrender.com`.
+2. Build the Android APK:
+   ```bash
+   cd frontend
+   flutter build apk
+   ```
+
+---
+
+### Option B: Railway Deployment
+Pushing to `main` triggers automatic Docker deployment via [Dockerfile](Dockerfile) and [railway.json](railway.json) with `/health` readiness checks.
