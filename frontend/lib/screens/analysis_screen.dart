@@ -396,42 +396,45 @@ class _AnalysisScreenState extends State<AnalysisScreen> {
             child: Row(
               children: [
                 Expanded(
-                  child: Row(
-                    children: [
-                      const Text(
-                        'JUDAS CHART',
-                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
-                      ),
-                      const SizedBox(width: 8),
-                      for (final tf in const ['15m', '5m', '1m'])
-                        Padding(
-                          padding: const EdgeInsets.only(right: 4),
-                          child: InkWell(
-                            onTap: () => _onTimeframeChanged(tf),
-                            borderRadius: BorderRadius.circular(4),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: _selectedTimeframe == tf
-                                    ? AppTheme.accent
-                                    : AppTheme.surface,
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(
-                                  color: _selectedTimeframe == tf ? AppTheme.accent : AppTheme.border,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        const Text(
+                          'JUDAS',
+                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.textPrimary),
+                        ),
+                        const SizedBox(width: 6),
+                        for (final tf in const ['15m', '5m', '1m'])
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: InkWell(
+                              onTap: () => _onTimeframeChanged(tf),
+                              borderRadius: BorderRadius.circular(4),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: _selectedTimeframe == tf
+                                      ? AppTheme.accent
+                                      : AppTheme.surface,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(
+                                    color: _selectedTimeframe == tf ? AppTheme.accent : AppTheme.border,
+                                  ),
                                 ),
-                              ),
-                              child: Text(
-                                tf.toUpperCase(),
-                                style: TextStyle(
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: _selectedTimeframe == tf ? Colors.white : AppTheme.textMuted,
+                                child: Text(
+                                  tf.toUpperCase(),
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: _selectedTimeframe == tf ? Colors.white : AppTheme.textMuted,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
                 InkWell(
