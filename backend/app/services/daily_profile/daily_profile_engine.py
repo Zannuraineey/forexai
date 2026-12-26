@@ -887,31 +887,46 @@ class DailyProfileEngine:
             inst = inst_res.scalar_one_or_none()
             if inst:
                 pip_size = float(inst.pip_size) if inst.pip_size else pip_size
-                stmt = (
-                    select(Candle)
-                    .where(
-                        Candle.instrument_id == inst.id,
-                        Candle.timeframe == timeframe,
-                        Candle.timestamp_utc >= start_of_day,
-                    )
-                    .order_by(Candle.timestamp_utc.asc())
-                )
-                res = await self.db.execute(stmt)
-                candles = list(res.scalars().all())
 
-                # Fetch 5m (or 1m fallback) candles for ICT Judas Swing MSS + FVG/OB retrace entry
-                for candidate_tf in ("5m", "1m"):
-                    ltf_stmt = (
+                async def _load_tf_today(tf: str, allow_fetch: bool = False) -> List[Any]:
+                    q = (
                         select(Candle)
                         .where(
                             Candle.instrument_id == inst.id,
-                            Candle.timeframe == candidate_tf,
+                            Candle.timeframe == tf,
                             Candle.timestamp_utc >= start_of_day,
                         )
                         .order_by(Candle.timestamp_utc.asc())
                     )
-                    ltf_res = await self.db.execute(ltf_stmt)
-                    rows = list(ltf_res.scalars().all())
+                    rows = list((await self.db.execute(q)).scalars().all())
+                    if len(rows) < 4 and allow_fetch:
+                        try:
+                            from app.services.candle_service import CandleService
+                            svc = CandleService(self.db)
+                            fetched = await svc.get_candles(symbol=sym, timeframe=tf, limit=120, auto_fetch=True)
+                            rows = [
+                                c for c in fetched
+                                if (c.timestamp_utc.replace(tzinfo=timezone.utc) if c.timestamp_utc.tzinfo is None else c.timestamp_utc) >= start_of_day
+                            ]
+                        except Exception:
+                            pass
+                    return rows
+
+                candles = await _load_tf_today(timeframe, allow_fetch=True)
+
+                # Prioritize user's selected LTF (1m/5m) when chosen, otherwise check 5m -> 1m -> 15m
+                candidates = (
+                    [timeframe, "5m", "15m"] if timeframe == "1m"
+                    else ["5m", "1m", "15m"]
+                )
+                seen_tf = set()
+                for candidate_tf in candidates:
+                    if candidate_tf in seen_tf:
+                        continue
+                    seen_tf.add(candidate_tf)
+                    rows = candles if candidate_tf == timeframe else await _load_tf_today(
+                        candidate_tf, allow_fetch=(candidate_tf == "5m")
+                    )
                     if len(rows) >= 4:
                         ltf_candles = rows
                         ltf_tf = candidate_tf
