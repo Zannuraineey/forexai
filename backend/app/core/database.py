@@ -35,6 +35,15 @@ def get_engine_url() -> str:
         parsed = make_url(url)
         if not parsed.drivername:
             raise ValueError("No drivername")
+        # asyncpg rejects libpq params like sslmode= and channel_binding=
+        if parsed.query and ("sslmode" in parsed.query or "channel_binding" in parsed.query):
+            q = dict(parsed.query)
+            sslmode = q.pop("sslmode", None)
+            q.pop("channel_binding", None)
+            if sslmode and sslmode != "disable" and "ssl" not in q:
+                q["ssl"] = "require"
+            parsed = parsed.set(query=q)
+            url = parsed.render_as_string(hide_password=False)
         return url
     except Exception as exc:
         logger.warning(
