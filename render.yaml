@@ -4,27 +4,39 @@ services:
     runtime: docker
     dockerfilePath: backend/Dockerfile
     dockerContext: backend
-    plan: standard
+    plan: free
     region: frankfurt
     healthCheckPath: /health
     autoDeploy: true
     envVars:
+      - key: ENVIRONMENT
+        value: production
       - key: DATABASE_URL
         fromDatabase:
           name: forex-ai-postgres
           property: connectionString
-      - key: DERIV_APP_ID
-        sync: false
-      - key: DERIV_API_TOKEN
-        sync: false
-      - key: AI_API_KEY
-        sync: false
       - key: LOG_LEVEL
         value: INFO
+      - key: DERIV_APP_ID
+        value: "1089"
+      - key: DERIV_WS_URL
+        value: wss://api.derivws.com/trading/v1/options/ws/public
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: TELEGRAM_ENABLED
+        value: "True"
+      - key: TELEGRAM_RBP_THREAD_ID
+        sync: false
+      - key: TELEGRAM_PROFILE_THREAD_ID
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_BASE64
+        sync: false
 
 databases:
   - name: forex-ai-postgres
-    plan: standard
+    plan: free
     region: frankfurt
     databaseName: forex_ai
     user: forex_ai_user
